@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="bg">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5f7fb">
+    <meta name="description" content="Демонстрационен помощник за човешки преглед на спешни сигнали.">
+    <title>Kibichi | Преглед на сигнали</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="Kibichi начало">
+        <span class="brand-mark" aria-hidden="true">K</span>
+        <span>Kibichi <small>ОПЕРАТОРСКО ТАБЛО</small></span>
+      </a>
+      <div class="demo-indicator"><span></span> ДЕМО СРЕДА</div>
+    </header>
+
+    <main class="layout">
+      <section class="intro">
+        <div>
+          <p class="eyebrow">ПОДПОМАГАНЕ НА ОПЕРАТОР</p>
+          <h1>Преглед на сигнали</h1>
+          <p class="intro-copy">Събери контекста. Уточни фактите. Решението остава човешко.</p>
+        </div>
+        <div class="inbound-count"><span id="signal-count">0</span><small>примерни сигнала</small></div>
+      </section>
+
+      <aside class="safety-banner" aria-label="Важно за безопасността">
+        <span class="safety-icon" aria-hidden="true">!</span>
+        <p><strong>Никога не забавяй спешната реакция.</strong> Индикаторите по-долу са само факти за преглед, не оценка за измама или достоверност. Следвай процедурите на 112.</p>
+      </aside>
+
+      <div class="workspace">
+        <section class="queue-panel" aria-labelledby="queue-heading">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">ВХОДЯЩИ</p>
+              <h2 id="queue-heading">Сигнали</h2>
+            </div>
+            <button class="icon-button" id="refresh-button" type="button" aria-label="Обнови примерните сигнали" title="Обнови">↻</button>
+          </div>
+          <div class="filters" role="group" aria-label="Филтър по канал">
+            <button type="button" class="filter-button is-active" data-filter="all" aria-pressed="true">Всички <span>3</span></button>
+            <button type="button" class="filter-button" data-filter="call" aria-pressed="false">Обаждане</button>
+            <button type="button" class="filter-button" data-filter="app" aria-pressed="false">Приложение</button>
+          </div>
+          <div class="signal-list" id="signal-list" aria-label="Примерни сигнали"></div>
+          <p class="queue-footnote"><span class="dot dot-gray"></span> Данните са фиктивни и се пазят само в тази страница.</p>
+        </section>
+
+        <section class="detail-panel" id="detail-panel" aria-live="polite" aria-labelledby="detail-heading"></section>
+      </div>
+
+      <footer class="page-footer">
+        <span>KIBICHI <span aria-hidden="true">·</span> ХАКАТОН 2026</span>
+        <span>Прототип, несвързан със системата 112</span>
+      </footer>
+    </main>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>
