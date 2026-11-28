@@ -1,0 +1,32 @@
+name: Infrastructure checks
+
+on:
+  pull_request:
+    paths:
+      - "infra/**"
+      - "Makefile"
+      - ".github/workflows/infra.yml"
+      - "docs/infrastructure.md"
+
+permissions: {}
+
+jobs:
+  infra:
+    name: OpenTofu, TFLint, and Trivy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: opentofu/setup-opentofu@072b9103f459cca66fcc5adf5514eb9e43b79c6e # OpenTofu setup action
+        with:
+          tofu_version: "1.13.10"
+          tofu_wrapper: false
+      - uses: terraform-linters/setup-tflint@4fc96bcea1bec9bb55b3ba38941352552ffb6ed8 # TFLint setup action
+        with:
+          tflint_version: "v0.66.0"
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: "v0.76.2"
+      - name: Run infrastructure checks without cloud credentials
+        run: make infra-check

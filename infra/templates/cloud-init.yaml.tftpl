@@ -1,0 +1,283 @@
+#cloud-config
+write_files:
+  - path: /usr/local/sbin/bootstrap-app
+    owner: root:root
+    permissions: "0750"
+    content: |
+      #!/usr/bin/env bash
+      set -Eeuo pipefail
+      umask 077
+
+      touch /var/log/bootstrap.log
+      chmod 0600 /var/log/bootstrap.log
+      exec >> /var/log/bootstrap.log 2>&1
+      trap 'rc=$?; echo "Bootstrap failed at line $LINENO (exit $rc)." >&2; exit "$rc"' ERR
+
+      if [ -f /var/lib/bootstrap.done ]; then
+        echo "Bootstrap already completed; skipping."
+        exit 0
+      fi
+
+      if [ "$#" -ne 4 ]; then
+        echo "Expected repo URL, branch, admin user, and domain arguments." >&2
+        exit 2
+      fi
+
+      REPO_URL=$1
+      REPO_BRANCH=$2
+      ADMIN_USER=$3
+      DOMAIN=$4
+
+      if [[ ! "$REPO_URL" =~ ^https://[^/@?#]+/[^@[:space:]?#]+$ ]]; then
+        echo "Repository URL must be public HTTPS without embedded credentials." >&2
+        exit 2
+      fi
+      if [[ ! "$REPO_BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then
+        echo "Repository branch contains unsupported characters." >&2
+        exit 2
+      fi
+      if [[ ! "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || ! id "$ADMIN_USER" >/dev/null 2>&1; then
+        echo "Configured admin user does not exist or has an invalid name." >&2
+        exit 2
+      fi
+      DOMAIN_RE='^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$'
+      if [[ -n "$DOMAIN" && ! "$DOMAIN" =~ $DOMAIN_RE ]]; then
+        echo "Configured domain is not a valid DNS hostname." >&2
+        exit 2
+      fi
+      if [[ -z "$DOMAIN" ]]; then
+        echo "Resolving the VM public IPv4 address for an sslip.io hostname."
+        PUBLIC_IP=$(curl --fail --silent --show-error --retry 5 --retry-connrefused --retry-delay 2 \
+          -H 'Authorization: Bearer Oracle' http://169.254.169.254/opc/v2/vnics/ \
+          | python3 -c 'import ipaddress, json, sys; vnic = next(item for item in json.load(sys.stdin) if item.get("publicIp")); print(ipaddress.IPv4Address(vnic["publicIp"]))')
+        DOMAIN="$(printf '%s' "$PUBLIC_IP" | sed 's/\./-/g').sslip.io"
+      fi
+
+      export DEBIAN_FRONTEND=noninteractive
+      export GIT_TERMINAL_PROMPT=0
+
+      echo "Updating Ubuntu packages."
+      apt-get update
+      apt-get upgrade -y
+      printf '%s\n' \
+        'iptables-persistent iptables-persistent/autosave_v4 boolean false' \
+        'iptables-persistent iptables-persistent/autosave_v6 boolean false' \
+        | debconf-set-selections
+      apt-get install -y ca-certificates curl git gnupg iptables-persistent fail2ban unattended-upgrades openssl
+
+      echo "Configuring Docker's official apt repository."
+      architecture=$(dpkg --print-architecture)
+      case "$architecture" in
+        amd64|arm64) ;;
+        *) echo "Unsupported Docker architecture: $architecture" >&2; exit 1 ;;
+      esac
+      . /etc/os-release
+      codename=$UBUNTU_CODENAME
+      install -m 0755 -d /etc/apt/keyrings
+      curl --fail --silent --show-error --location \
+        https://download.docker.com/linux/ubuntu/gpg \
+        --output /etc/apt/keyrings/docker.asc
+      chmod a+r /etc/apt/keyrings/docker.asc
+      printf '%s\n' \
+        'Types: deb' \
+        'URIs: https://download.docker.com/linux/ubuntu' \
+        "Suites: $codename" \
+        'Components: stable' \
+        "Architectures: $architecture" \
+        'Signed-By: /etc/apt/keyrings/docker.asc' \
+        > /etc/apt/sources.list.d/docker.sources
+      apt-get update
+      apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+      systemctl enable --now docker
+
+      echo "Creating a 4 GiB swapfile if it is not already active."
+      if ! swapon --noheadings --raw --show=NAME | grep -Fxq /swapfile; then
+        if [ ! -f /swapfile ] || [ "$(stat -c '%s' /swapfile)" -ne 4294967296 ]; then
+          rm -f /swapfile
+          if ! fallocate -l 4G /swapfile; then
+            rm -f /swapfile
+            dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
+          fi
+        fi
+        chmod 0600 /swapfile
+        mkswap /swapfile
+        swapon /swapfile
+      fi
+      if ! grep -qxF '/swapfile none swap sw 0 0' /etc/fstab; then
+        printf '%s\n' '/swapfile none swap sw 0 0' >> /etc/fstab
+      fi
+
+      echo "Installing persistent inbound firewall accepts for SSH and web traffic."
+      for port in 22 80 443; do
+        if ! iptables -w -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null; then
+          iptables -w -I INPUT 1 -p tcp --dport "$port" -j ACCEPT
+        fi
+      done
+      netfilter-persistent save
+
+      echo "Hardening SSH and enabling fail2ban and unattended upgrades."
+      install -d -m 0755 /etc/ssh/sshd_config.d
+      cat > /etc/ssh/sshd_config.d/00-kibichi-hardening.conf <<'SSHD'
+      PasswordAuthentication no
+      PermitRootLogin no
+      MaxAuthTries 3
+      SSHD
+      chmod 0644 /etc/ssh/sshd_config.d/00-kibichi-hardening.conf
+      sshd -t
+      systemctl restart ssh
+
+      cat > /etc/fail2ban/jail.d/sshd.local <<'FAIL2BAN'
+      [sshd]
+      enabled = true
+      maxretry = 3
+      FAIL2BAN
+      systemctl enable --now fail2ban
+      systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
+
+      echo "Cloning the configured application branch."
+      if [ -d /opt/app/.git ]; then
+        git -C /opt/app remote set-url origin "$REPO_URL"
+        git -C /opt/app fetch --depth 1 origin "$REPO_BRANCH"
+        git -C /opt/app checkout -B "$REPO_BRANCH" FETCH_HEAD
+      else
+        if [ -e /opt/app ] && [ -n "$(find /opt/app -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+          echo "/opt/app exists and is not an empty Git checkout." >&2
+          exit 1
+        fi
+        git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" /opt/app
+      fi
+
+      if [ ! -f /opt/app/.env.example ]; then
+        echo "Repository does not contain .env.example." >&2
+        exit 1
+      fi
+      if [ ! -f /opt/app/.env ]; then
+        install -m 0600 /opt/app/.env.example /opt/app/.env
+      fi
+
+      echo "Generating secrets marked GENERATE without logging their values."
+      python3 - /opt/app/.env.example /opt/app/.env "$DOMAIN" <<'PYTHON'
+      import os
+      import re
+      import subprocess
+      import sys
+      import tempfile
+      from pathlib import Path
+
+      example_path = Path(sys.argv[1])
+      env_path = Path(sys.argv[2])
+      domain = sys.argv[3]
+
+      def parsed(line):
+          body = line.rstrip("\r\n")
+          if not body or body.lstrip().startswith("#") or "=" not in body:
+              return None
+          key, value = body.split("=", 1)
+          if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+              return None
+          return key, value
+
+      example_lines = example_path.read_text(encoding="utf-8").splitlines(keepends=True)
+      marker_pattern = re.compile(r"#\s*GENERATE:\s*([A-Za-z_][A-Za-z0-9_]*)\s*$")
+      marked = set()
+      example_values = {}
+      for line in example_lines:
+          marker = marker_pattern.fullmatch(line.strip())
+          if marker:
+              marked.add(marker.group(1))
+          item = parsed(line)
+          if item is not None:
+              example_values[item[0]] = item[1]
+      if marked.difference(example_values):
+          raise RuntimeError("a GENERATE marker does not name a variable in .env.example")
+
+      def generate(key):
+          args = ["openssl", "rand", "-base64", "32"] if key == "AUDIT_SIGNING_KEY" else ["openssl", "rand", "-hex", "32"]
+          result = subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+          secret = result.stdout.strip()
+          if not secret:
+              raise RuntimeError("openssl rand returned an empty value")
+          return secret
+
+      env_lines = env_path.read_text(encoding="utf-8").splitlines(keepends=True)
+      seen = set()
+      generated = {}
+      result_lines = []
+      forced_values = {"DOMAIN": domain, "CADDY_TLS_ISSUER": "acme"}
+      for line in env_lines:
+          item = parsed(line)
+          if item is not None and item[0] in forced_values:
+              key = item[0]
+              seen.add(key)
+              ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+              line = f"{key}={forced_values[key]}{ending}"
+          elif item is not None and item[0] in marked:
+              key, value = item
+              seen.add(key)
+              if value.strip() in {"GENERATE", example_values[key].strip()}:
+                  if key not in generated:
+                      generated[key] = generate(key)
+                  ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+                  line = f"{key}={generated[key]}{ending}"
+          result_lines.append(line)
+
+      for line in example_lines:
+          item = parsed(line)
+          if item is not None and item[0] in marked and item[0] not in seen:
+              key = item[0]
+              generated[key] = generate(key)
+              ending = "\r\n" if line.endswith("\r\n") else "\n"
+              result_lines.append(f"{key}={generated[key]}{ending}")
+
+      for key, value in forced_values.items():
+          if key not in seen:
+              result_lines.append(f"{key}={value}\n")
+
+      fd, temporary_name = tempfile.mkstemp(prefix=".env.", dir=env_path.parent)
+      try:
+          with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+              stream.writelines(result_lines)
+          os.chmod(temporary_name, 0o600)
+          os.replace(temporary_name, env_path)
+      finally:
+          if os.path.exists(temporary_name):
+              os.unlink(temporary_name)
+      os.chmod(env_path, 0o600)
+      PYTHON
+
+      chown -R "$ADMIN_USER:$ADMIN_USER" /opt/app
+      chmod 0600 /opt/app/.env
+      chmod 0755 /opt/app/start.bash
+      echo "Running the on-VM application bootstrap."
+      /opt/app/start.bash --on-vm
+
+      echo "Installing and enabling app.service."
+      cat > /etc/systemd/system/app.service <<'UNIT'
+      [Unit]
+      Description=Kibichi application stack
+      Requires=docker.service
+      Wants=network-online.target
+      After=docker.service network-online.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      WorkingDirectory=/opt/app
+      ExecStart=/usr/bin/docker compose up -d
+      ExecStop=/usr/bin/docker compose down
+      Restart=on-failure
+      RestartSec=10s
+
+      [Install]
+      WantedBy=multi-user.target
+      UNIT
+      chmod 0644 /etc/systemd/system/app.service
+      systemctl daemon-reload
+      systemctl enable --now app.service
+
+      date --utc --iso-8601=seconds > /var/lib/bootstrap.done
+      chmod 0644 /var/lib/bootstrap.done
+      echo "Bootstrap completed successfully."
+
+runcmd:
+  - [bash, /usr/local/sbin/bootstrap-app, ${jsonencode(repo_url)}, ${jsonencode(repo_branch)}, ${jsonencode(admin_user)}, ${jsonencode(domain)}]

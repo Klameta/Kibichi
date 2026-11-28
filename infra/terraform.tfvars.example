@@ -1,0 +1,11 @@
+# Copy this file to terraform.tfvars and replace the example values.
+# Use your own tenancy values; this example contains no credentials.
+oci_profile               = "DEFAULT"
+compartment_ocid          = "ocid1.compartment.oc1..replace_with_your_compartment_ocid"
+region                    = "us-ashburn-1"
+availability_domain_index = 0
+allowed_ssh_cidr          = "198.51.100.10/32" # Documentation-only address; replace with your trusted client CIDR.
+app_repo_url              = "https://example.com/your-org/your-app.git"
+app_repo_branch           = "main"
+name_prefix               = "kibichi"
+domain                    = "" # Optional: set a public DNS name; empty uses <public-ip-with-dashes>.sslip.io.

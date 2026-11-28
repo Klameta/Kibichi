@@ -17,10 +17,6 @@
 		reverse_proxy api:8000
 	}
 
-	handle /grafana/* {
-		reverse_proxy grafana:3000
-	}
-
 	handle {
 		root * /srv
 		try_files {path} /index.html
@@ -28,14 +24,18 @@
 	}
 }
 
-http://{$DOMAIN:localhost} {
+{$DOMAIN} {
 	import app_routes
-}
 
-https://{$DOMAIN:localhost} {
-	import app_routes
+	header {
+		Strict-Transport-Security "max-age=31536000"
+	}
+
+	tls {
+		issuer {$CADDY_TLS_ISSUER:acme}
+	}
 }
 
 :8080 {
-	reverse_proxy api:8000
+	redir https://{$DOMAIN}{uri} permanent
 }

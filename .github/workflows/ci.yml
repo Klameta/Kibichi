@@ -9,6 +9,20 @@ on:
 permissions: {}
 
 jobs:
+  shellcheck:
+    name: Shell script quality
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install ShellCheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y shellcheck
+      - name: Check Bash scripts
+        run: shellcheck --severity=style start.bash scripts/ssh.bash scripts/tunnel.bash
+
   python:
     name: Python quality and tests
     runs-on: ubuntu-latest

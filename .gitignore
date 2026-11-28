@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+/.ssh/
 
 # JavaScript / TypeScript
 node_modules/

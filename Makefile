@@ -1,4 +1,4 @@
-.PHONY: up down seed build test lint redteam load evaluate
+.PHONY: up down seed build test lint redteam load evaluate infra-check
 
 up:
 	docker compose up --build
@@ -37,3 +37,12 @@ load:
 evaluate:
 	python -m pip install -e services/api -e tools/synth -e tools/redteam
 	python tools/evaluate.py --seed 42 --calls 500
+
+infra-check:
+	tofu -chdir=infra fmt -check -recursive
+	tofu -chdir=infra init -backend=false -input=false
+	tofu -chdir=infra validate
+	tofu -chdir=infra test
+	tflint --chdir=infra --init
+	tflint --chdir=infra
+	trivy config --exit-code 1 --severity HIGH,CRITICAL infra

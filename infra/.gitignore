@@ -1,0 +1,5 @@
+*.tfstate*
+.terraform/
+.tflint.d/
+*.tfvars
+!terraform.tfvars.example
