@@ -1,0 +1,21 @@
+# Threat model: protects confidentiality and authenticity in transit and at rest; does not protect a compromised runtime or key store.
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kibichi-crypto"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "cryptography>=43,<47",
+    "rfc9180>=0.4,<0.5",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8.3,<9",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

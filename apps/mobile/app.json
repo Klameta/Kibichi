@@ -1,0 +1,33 @@
+{
+  "expo": {
+    "name": "Kibichi",
+    "slug": "kibichi",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "web": {
+      "bundler": "metro"
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Kibichi uses your location to help responders find the emergency."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Add a photo to your emergency report."
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Add a short voice note to your emergency report."
+        }
+      ],
+      "expo-secure-store"
+    ]
+  }
+}

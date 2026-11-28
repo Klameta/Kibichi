@@ -1,0 +1,51 @@
+groups:
+  - name: kibichi-cost-estimate
+    rules:
+      - record: kibichi:monthly_cost_estimate_eur
+        expr: |
+          (
+            sum(rate(process_cpu_seconds_total{job=~"api|voice-worker|geo-worker"}[1h]))
+            * 730
+            * scalar(max(kibichi_cost_price_eur{component="server_vcpu_hour"}))
+          )
+          +
+          (
+            scalar(max(kibichi_cost_storage_gb))
+            * scalar(max(kibichi_cost_price_eur{component="storage_gb_month"}))
+          )
+          +
+          (
+            sum(rate(kibichi_sms_messages_total[1h]))
+            * 730
+            * scalar(max(kibichi_cost_price_eur{component="sms_message"}))
+          )
+          +
+          (
+            sum(rate(kibichi_llm_tokens_total[1h]))
+            / 1000
+            * 730
+            * scalar(max(kibichi_cost_price_eur{component="llm_1k_tokens"}))
+          )
+      - alert: MonthlyCostEstimateNearCap
+        expr: kibichi:monthly_cost_estimate_eur >= 85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Projected monthly cost has reached EUR 85"
+          description: "The current-usage monthly run-rate estimate is at or above the EUR 85 warning threshold (EUR 100 cap)."
+      - alert: CostInputsNotConfigured
+        expr: |
+          (
+            sum(kibichi_cost_price_configured) < 4
+          )
+          or
+          (
+            max(kibichi_cost_storage_configured) < 1
+          )
+        for: 10m
+        labels:
+          severity: info
+        annotations:
+          summary: "Cost estimate is incomplete"
+          description: "Set all four provider prices and billable storage capacity; unset prices are never assumed to be zero."

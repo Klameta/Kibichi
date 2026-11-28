@@ -1,0 +1,22 @@
+{
+  "name": "kibichi",
+  "private": true,
+  "workspaces": [
+    "apps/console",
+    "apps/mobile",
+    "packages/ui",
+    "packages/api-client",
+    "packages/i18n",
+    "packages/crypto-ts"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace @kibichi/ui && npm run build --workspace @kibichi/api-client && npm run build --workspace @kibichi/i18n && npm run build --workspace @kibichi/crypto-ts && npm run build --workspace @kibichi/console && npm run build --workspace @kibichi/mobile",
+    "test": "npm run test --workspace @kibichi/ui && npm run test --workspace @kibichi/api-client && npm run test --workspace @kibichi/i18n && npm run test --workspace @kibichi/crypto-ts && npm run test --workspace @kibichi/console && npm run test --workspace @kibichi/mobile",
+    "lint": "npm run lint --workspaces --if-present"
+  },
+  "devDependencies": {
+    "eslint": "^10.16.0",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.74.0"
+  }
+}

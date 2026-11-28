@@ -1,0 +1,15 @@
+version: voice-asr-v1
+model: small
+device: cpu
+compute_type: int8
+cpu_threads: 2
+sample_rate: 16000
+chunk_seconds: 2
+vad_threshold: 0.5
+inference_timeout_seconds: 30
+history_limit: 100
+history_ttl_seconds: 604800
+near_verbatim_threshold: 0.92
+input_stream: voice.audio
+consumer_group: voice-asr
+consumer_name: voice-worker-asr

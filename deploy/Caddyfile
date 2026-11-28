@@ -1,0 +1,41 @@
+{
+	admin off
+}
+
+(app_routes) {
+	encode zstd gzip
+
+	handle /healthz {
+		reverse_proxy api:8000
+	}
+
+	handle /v1/* {
+		reverse_proxy api:8000
+	}
+
+	handle_path /api/* {
+		reverse_proxy api:8000
+	}
+
+	handle /grafana/* {
+		reverse_proxy grafana:3000
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+http://{$DOMAIN:localhost} {
+	import app_routes
+}
+
+https://{$DOMAIN:localhost} {
+	import app_routes
+}
+
+:8080 {
+	reverse_proxy api:8000
+}

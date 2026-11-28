@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: Kibichi
+    orgId: 1
+    folder: Kibichi
+    type: file
+    disableDeletion: true
+    editable: false
+    options:
+      path: /var/lib/grafana/dashboards

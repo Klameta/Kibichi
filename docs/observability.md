@@ -1,0 +1,11 @@
+# Observability
+
+The API and workers expose low-cardinality Prometheus metrics at `/metrics` and send OpenTelemetry traces over OTLP/HTTP to the internal collector, which exports them to Tempo. Metrics include request latency, call first-score time, scoring labels, insufficient-data share, operator overrides, Redis Stream depth, and ASR/anti-spoof inference timeouts. Trace attributes are restricted to route templates, method, and response status; request URLs, caller identifiers, bodies, transcripts, and exception messages are not exported.
+
+The `monitoring` Compose profile starts Prometheus, Grafana, Loki, and Alloy. Alloy discovers only the `api`, `voice-worker`, and `geo-worker` Compose services; it does not ship infrastructure-container logs. The application formatter writes only timestamp, severity, service, and a constant event name, omitting log message text, arguments, exceptions, and arbitrary structured fields. This is intentionally conservative because free-form text cannot be reliably scrubbed for names, contact details, locations, transcripts, or secrets. Uvicorn access logs are disabled.
+
+Grafana provisions its dashboard, Prometheus/Loki/Tempo data sources, and Prometheus alert rules from `ops/grafana`. The cost panel is a **projected monthly run-rate**, not an invoice: it projects current application CPU seconds per second to 730 hours, adds configured storage capacity, and projects observed SMS and LLM-token usage at the same rate. SMS and LLM counters are integration hooks and remain zero until a provider integration records usage. Set all `COST_*` values in `.env`; a missing price is not treated as a verified zero and raises `CostInputsNotConfigured`. The warning alert fires at EUR 85 against the EUR 100 cap.
+
+Score PSI is withheld until `SCORE_PSI_BASELINE_JSON` contains an approved ten-bin distribution (score ranges 0–10 through 90–100), with positive proportions summing to 1. The dashboard remains empty until both that baseline and at least 100 recent scores are available. Do not copy a synthetic or unreviewed distribution into production as a baseline.
+
+The built-in log-scrubbing test injects email, phone, location, transcript, and secret sentinels into a message, exception, and extra fields and verifies none appear in the emitted JSON log record.

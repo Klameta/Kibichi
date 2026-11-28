@@ -1,0 +1,133 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  IMAGE_PREFIX: ghcr.io/klameta/kibichi
+
+jobs:
+  publish:
+    name: Build and publish images
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            context: .
+            dockerfile: services/api/Dockerfile
+          - name: voice-worker
+            context: .
+            dockerfile: services/voice_worker/Dockerfile
+          - name: geo-worker
+            context: .
+            dockerfile: services/geo_worker/Dockerfile
+          - name: postgres
+            context: services/postgres
+            dockerfile: Dockerfile
+          - name: console
+            context: .
+            dockerfile: apps/console/Dockerfile
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: |
+            ${{ env.IMAGE_PREFIX }}/${{ matrix.name }}:${{ github.sha }}
+            ${{ env.IMAGE_PREFIX }}/${{ matrix.name }}:latest
+
+  deploy-staging:
+    name: Deploy and smoke-test staging
+    needs: publish
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+    permissions:
+      contents: read
+    steps:
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/deploy_key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/deploy_key" "$HOME/.ssh/known_hosts"
+      - name: Pull and start the commit images over SSH
+        env:
+          SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+          DEPLOY_PATH: ${{ vars.STAGING_DEPLOY_PATH }}
+          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+        run: |
+          set -eu
+          case "$SSH_HOST" in ""|*[!A-Za-z0-9.-]*) echo "STAGING_SSH_HOST is invalid" >&2; exit 1 ;; esac
+          case "$SSH_USER" in ""|*[!A-Za-z0-9._-]*) echo "STAGING_SSH_USER is invalid" >&2; exit 1 ;; esac
+          case "$GHCR_USERNAME" in ""|*[!A-Za-z0-9._-]*) echo "GHCR_USERNAME is invalid" >&2; exit 1 ;; esac
+          case "$DEPLOY_PATH" in /*) ;; *) echo "STAGING_DEPLOY_PATH must be absolute" >&2; exit 1 ;; esac
+          case "$DEPLOY_PATH" in *[!A-Za-z0-9_./-]*) echo "STAGING_DEPLOY_PATH contains unsafe characters" >&2; exit 1 ;; esac
+          printf '%s' "$GHCR_READ_TOKEN" | ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes "$SSH_USER@$SSH_HOST" \
+            "docker login ghcr.io -u '$GHCR_USERNAME' --password-stdin && cd '$DEPLOY_PATH' && export API_IMAGE='${IMAGE_PREFIX}/api:${GITHUB_SHA}' VOICE_WORKER_IMAGE='${IMAGE_PREFIX}/voice-worker:${GITHUB_SHA}' GEO_WORKER_IMAGE='${IMAGE_PREFIX}/geo-worker:${GITHUB_SHA}' POSTGRES_IMAGE='${IMAGE_PREFIX}/postgres:${GITHUB_SHA}' CONSOLE_IMAGE='${IMAGE_PREFIX}/console:${GITHUB_SHA}' && docker compose pull && docker compose up -d"
+      - name: Smoke-test staging health endpoint
+        env:
+          HEALTHCHECK_URL: ${{ vars.STAGING_HEALTHCHECK_URL }}
+        run: curl --fail --show-error --retry 12 --retry-connrefused --retry-delay 5 -- "$HEALTHCHECK_URL"
+
+  deploy-production:
+    name: Promote the verified commit to production
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    permissions:
+      contents: read
+    steps:
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.PRODUCTION_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.PRODUCTION_SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/deploy_key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/deploy_key" "$HOME/.ssh/known_hosts"
+      - name: Pull and start the approved commit images over SSH
+        env:
+          SSH_HOST: ${{ secrets.PRODUCTION_SSH_HOST }}
+          SSH_USER: ${{ secrets.PRODUCTION_SSH_USER }}
+          DEPLOY_PATH: ${{ vars.PRODUCTION_DEPLOY_PATH }}
+          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+        run: |
+          set -eu
+          case "$SSH_HOST" in ""|*[!A-Za-z0-9.-]*) echo "PRODUCTION_SSH_HOST is invalid" >&2; exit 1 ;; esac
+          case "$SSH_USER" in ""|*[!A-Za-z0-9._-]*) echo "PRODUCTION_SSH_USER is invalid" >&2; exit 1 ;; esac
+          case "$GHCR_USERNAME" in ""|*[!A-Za-z0-9._-]*) echo "GHCR_USERNAME is invalid" >&2; exit 1 ;; esac
+          case "$DEPLOY_PATH" in /*) ;; *) echo "PRODUCTION_DEPLOY_PATH must be absolute" >&2; exit 1 ;; esac
+          case "$DEPLOY_PATH" in *[!A-Za-z0-9_./-]*) echo "PRODUCTION_DEPLOY_PATH contains unsafe characters" >&2; exit 1 ;; esac
+          printf '%s' "$GHCR_READ_TOKEN" | ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes "$SSH_USER@$SSH_HOST" \
+            "docker login ghcr.io -u '$GHCR_USERNAME' --password-stdin && cd '$DEPLOY_PATH' && export API_IMAGE='${IMAGE_PREFIX}/api:${GITHUB_SHA}' VOICE_WORKER_IMAGE='${IMAGE_PREFIX}/voice-worker:${GITHUB_SHA}' GEO_WORKER_IMAGE='${IMAGE_PREFIX}/geo-worker:${GITHUB_SHA}' POSTGRES_IMAGE='${IMAGE_PREFIX}/postgres:${GITHUB_SHA}' CONSOLE_IMAGE='${IMAGE_PREFIX}/console:${GITHUB_SHA}' && docker compose pull && docker compose up -d"
+      - name: Smoke-test production health endpoint
+        env:
+          HEALTHCHECK_URL: ${{ vars.PRODUCTION_HEALTHCHECK_URL }}
+        run: curl --fail --show-error --retry 12 --retry-connrefused --retry-delay 5 -- "$HEALTHCHECK_URL"

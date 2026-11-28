@@ -1,0 +1,29 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# JavaScript / TypeScript
+node_modules/
+**/dist/
+**/dist-web/
+**/playwright-report/
+**/test-results/
+**/.expo/
+*.tsbuildinfo
+tools/synth/models/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+
+# Tooling and operating systems
+.coverage
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+Thumbs.db

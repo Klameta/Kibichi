@@ -1,0 +1,20 @@
+# Baseline weights require validation against labeled data before operational use.
+# Positive phi indicates evidence supporting credibility; never use a low score alone to dismiss a report.
+# Increment version when changing values.
+version: scoring-v4
+bias: 0.0
+thresholds:
+  credible: 70
+  needs_verification: 40
+weights:
+  device_integrity: 1.2
+  behaviour: 0.6
+  cross_source_corroboration: 1.0
+  place: 0.7
+  location_consistency: 0.9
+  report_quality: 0.8
+  voice_consistency: 0.7
+retention_periods:
+  signals_days: 365
+  transcripts_days: 90
+  audit_log_days: 2555

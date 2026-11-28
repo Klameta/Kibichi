@@ -1,0 +1,19 @@
+version: lifethreat-v1
+priority: top
+phrases:
+  - "not breathing"
+  - "can't breathe"
+  - "cannot breathe"
+  - "unconscious"
+  - "severe bleeding"
+  - "choking"
+  - "overdose"
+  - "suicide attempt"
+  - "person is trapped"
+  - "не диша"
+  - "не може да диша"
+  - "в безсъзнание"
+  - "силно кървене"
+  - "задавя се"
+  - "предозиране"
+  - "опит за самоубийство"

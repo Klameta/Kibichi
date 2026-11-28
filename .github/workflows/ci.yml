@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  python:
+    name: Python quality and tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install Python packages and quality tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ruff mypy pytest-cov
+          python -m pip install \
+            -e "services/api[test]" \
+            -e "services/voice_worker[test]" \
+            -e services/geo_worker \
+            -e "tools/synth[test]" \
+            -e tools/redteam \
+            -e "tools/call_simulator[test]" \
+            -e "packages/crypto-py[test]" \
+            -e packages/observability-py
+      - name: Ruff
+        run: ruff check --isolated --select E4,E7,E9,F services tools packages/crypto-py packages/observability-py tests
+      - name: Mypy (geo worker and generator)
+        run: >-
+          mypy --ignore-missing-imports --follow-imports=silent
+          services/geo_worker/src/geo_worker
+          tools/synth/src/synth
+      - name: Pytest with 70% coverage gate
+        run: >-
+          pytest
+          --import-mode=importlib
+          --cov=kibichi_api
+          --cov=voice_worker
+          --cov=geo_worker
+          --cov=synth
+          --cov=kibichi_crypto
+          --cov-fail-under=70
+          --cov-report=term-missing:skip-covered
+          services/api/tests
+          services/voice_worker/tests
+          services/geo_worker/tests
+          tools/synth/tests
+          tools/redteam/tests
+          tools/call_simulator/tests
+          packages/crypto-py/tests
+          packages/observability-py/tests
+          tests
+
+  frontend:
+    name: Frontend checks and browser accessibility
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Validate k6 workload syntax
+        run: node --check tests/load/k6/stack.js
+      - run: npm ci
+      - name: ESLint
+        run: npx eslint "apps/**/*.{ts,tsx}" "packages/**/*.{ts,tsx}"
+      - name: TypeScript
+        run: npm run lint
+      - name: Vitest, Jest, smoke tests, and package builds
+        run: npm test
+      - name: Build all frontend workspaces
+        run: npm run build
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+      - name: Console Playwright and axe
+        run: npm run test:e2e --workspace @kibichi/console
+      - name: Mobile web Playwright and axe
+        run: npm run test:e2e --workspace @kibichi/mobile
+
+  images:
+    name: Build container images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            context: .
+            dockerfile: services/api/Dockerfile
+          - name: voice-worker
+            context: .
+            dockerfile: services/voice_worker/Dockerfile
+          - name: geo-worker
+            context: .
+            dockerfile: services/geo_worker/Dockerfile
+          - name: postgres
+            context: services/postgres
+            dockerfile: Dockerfile
+          - name: console
+            context: .
+            dockerfile: apps/console/Dockerfile
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          tags: kibichi/${{ matrix.name }}:ci
+          push: false

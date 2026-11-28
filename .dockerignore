@@ -1,0 +1,10 @@
+.git
+.env
+node_modules
+**/node_modules
+**/dist
+**/.expo
+**/__pycache__
+**/*.py[cod]
+.venv
+venv

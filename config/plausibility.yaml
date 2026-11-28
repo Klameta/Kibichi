@@ -1,0 +1,74 @@
+# Expert prior only; recalibrate against representative labeled data before operational use.
+version: plausibility-v1
+expert_prior: true
+calibration_status: uncalibrated
+timezone: Europe/Sofia
+feature_weights:
+  building_type: 0.40
+  land_use: 0.25
+  population_density: 0.20
+  time_of_day: 0.15
+population_density_bands:
+  low:
+    min: 0
+    max: 100
+  medium:
+    min: 100
+    max: 1000
+  high:
+    min: 1000
+time_of_day_bands:
+  day:
+    start: 7
+    end: 19
+  evening:
+    start: 19
+    end: 23
+  night:
+    start: 23
+    end: 7
+incident_types:
+  factory_fire:
+    building_type:
+      industrial: 1.0
+      commercial: 0.3
+      residential: -0.5
+      apartments: -0.5
+      none: -1.0
+      default: 0.0
+    land_use:
+      industrial: 1.0
+      farmland: -0.4
+      meadow: -0.7
+      forest: -0.3
+      residential: -0.4
+      default: 0.0
+    population_density:
+      low: -0.5
+      medium: 0.0
+      high: 0.2
+    time_of_day:
+      day: 0.1
+      evening: 0.0
+      night: -0.1
+  apartment_fire:
+    building_type:
+      apartments: 1.0
+      residential: 0.6
+      house: 0.4
+      industrial: -0.5
+      none: -0.8
+      default: 0.0
+    land_use:
+      residential: 1.0
+      industrial: -0.5
+      commercial: 0.2
+      default: 0.0
+    population_density:
+      low: -0.3
+      medium: 0.4
+      high: 0.8
+    time_of_day:
+      day: 0.1
+      evening: 0.2
+      night: 0.1

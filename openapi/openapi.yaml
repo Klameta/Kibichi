@@ -1,0 +1,550 @@
+openapi: 3.1.0
+info:
+  title: Kibichi API
+  version: 0.1.0
+  description: Report submission, realtime operations, and role-protected configuration API contract.
+paths:
+  /v1/audit/{signal_id}/pack:
+    get:
+      operationId: downloadAuditPack
+      summary: Download a signed audit evidence pack
+      security:
+        - ConsoleAccessToken: []
+      parameters:
+        - name: signal_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: ZIP containing the signal, scoring evidence, versions, transcript, and signed manifest.
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "401":
+          description: Missing, invalid, or expired console access token.
+        "404":
+          description: Signal was not found.
+        "503":
+          description: Audit signing key or data dependency is unavailable.
+  /v1/signals:
+    get:
+      operationId: listSignals
+      summary: Refetch signals after a realtime resync
+      security:
+        - ConsoleAccessToken: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        "200":
+          description: Recent signals, newest first.
+        "401":
+          description: Missing, invalid, or expired console access token.
+  /v1/console/me:
+    get:
+      operationId: getConsoleIdentity
+      summary: Get the authenticated console role
+      security:
+        - ConsoleAccessToken: []
+      responses:
+        "200":
+          description: The identity and role carried by the console access token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleIdentity"
+        "401":
+          description: Missing, invalid, or expired console access token.
+  /v1/supervisor/overview:
+    get:
+      operationId: getSupervisorOverview
+      summary: Get correlated signal clusters and low-trust rates
+      description: Requires supervisor or admin role. Similar-script results are heuristic review candidates, not proof.
+      security:
+        - ConsoleAccessToken: []
+      parameters:
+        - name: window_hours
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 168
+            default: 24
+      responses:
+        "200":
+          description: Correlated clusters, hourly low-trust counts, and possible repeated scripts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupervisorOverview"
+        "401":
+          description: Missing, invalid, or expired console access token.
+        "403":
+          description: Supervisor or admin role is required.
+  /v1/admin/config:
+    get:
+      operationId: getAdminConfiguration
+      summary: Get active configuration, pending approvals, and change history
+      security:
+        - ConsoleAccessToken: []
+      responses:
+        "200":
+          description: Current configuration, all retained scoring versions, and latest evaluation metrics.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminConfigState"
+        "401":
+          description: Missing, invalid, or expired console access token.
+        "403":
+          description: Admin role is required.
+    put:
+      operationId: stageAdminConfiguration
+      summary: Stage a new scoring configuration for independent approval
+      description: Creates an immutable config_versions row in pending_approval state; it does not activate the configuration.
+      security:
+        - ConsoleAccessToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminConfigSubmission"
+      responses:
+        "202":
+          description: Configuration version created and waiting for a different admin.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingConfigVersion"
+        "401":
+          description: Missing, invalid, or expired console access token.
+        "403":
+          description: Admin role is required.
+        "409":
+          description: Another configuration is already awaiting approval.
+        "422":
+          description: Weights, thresholds, or retention periods are invalid.
+  /v1/admin/config/{version}/approve:
+    post:
+      operationId: approveAdminConfiguration
+      summary: Approve and activate a pending configuration
+      description: The approving admin must be different from the admin who submitted the version.
+      security:
+        - ConsoleAccessToken: []
+      parameters:
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+      responses:
+        "200":
+          description: Configuration activated and prior active version superseded.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, status, approved_by]
+                properties:
+                  version:
+                    type: string
+                  status:
+                    type: string
+                    const: active
+                  approved_by:
+                    type: string
+        "401":
+          description: Missing, invalid, or expired console access token.
+        "403":
+          description: Admin role is required or the submitter attempted self-approval.
+        "404":
+          description: Pending configuration version was not found.
+        "409":
+          description: Approval conflicted with another activation.
+  /v1/signals/{signal_id}/question:
+    get:
+      operationId: getSignalVerificationQuestion
+      summary: Get one suggested verification question
+      description: Returns a single question from the server-only question pool; the pool itself is never exposed.
+      security:
+        - ConsoleAccessToken: []
+      parameters:
+        - name: signal_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: locale
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [en, bg]
+            default: en
+      responses:
+        "200":
+          description: A suggested question for the operator.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationQuestion"
+        "401":
+          description: Missing, invalid, or expired console access token.
+        "404":
+          description: Signal was not found.
+  /v1/signals/{signal_id}/decision:
+    post:
+      operationId: submitSignalDecision
+      summary: Record an operator decision for a signal
+      security:
+        - ConsoleAccessToken: []
+      parameters:
+        - name: signal_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DecisionSubmission"
+      responses:
+        "201":
+          description: Decision recorded and added to the audit chain.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DecisionReceipt"
+        "401":
+          description: Missing, invalid, or expired console access token.
+        "404":
+          description: Signal was not found.
+        "422":
+          description: Decision outcome or reason is invalid.
+  /v1/reports:
+    post:
+      operationId: createReport
+      summary: Submit a device report
+      description: |
+        The detached Ed25519 signature is base64-encoded and covers the UTF-8
+        canonical JSON request body, serialized with sorted keys and no
+        insignificant whitespace. Missing or invalid signatures are accepted
+        and recorded as bad_signature for scoring. Device public keys are
+        provisioned out-of-band in api_devices as 32 raw Ed25519 bytes.
+        Nonces are single-use for 120 seconds. Requests above 60 per device
+        per 60-second window receive a rate_limited flag but remain accepted.
+        Requests are limited to 65536 bytes.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: A client-chosen key; repeating it returns the stored response.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - name: X-Device-Signature
+          in: header
+          required: false
+          description: Base64-encoded detached Ed25519 signature; absence is treated as bad_signature.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportSubmission"
+      responses:
+        "202":
+          description: Report accepted for processing.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReportAccepted"
+        "400":
+          description: Timestamp is outside the allowed 30-second window.
+        "409":
+          description: The device nonce has already been used.
+        "413":
+          description: Request body exceeds 65536 bytes.
+        "422":
+          description: Request validation failed.
+        "503":
+          description: Database or Redis is unavailable.
+components:
+  securitySchemes:
+    ConsoleAccessToken:
+      type: http
+      scheme: bearer
+  schemas:
+    ReportSubmission:
+      type: object
+      additionalProperties: false
+      required:
+        - device_id
+        - nonce
+        - timestamp
+        - report
+      properties:
+        device_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        nonce:
+          type: string
+          minLength: 16
+          maxLength: 128
+          pattern: "^[A-Za-z0-9._~-]+$"
+          description: A single-use nonce, enforced for 120 seconds with Redis SET NX.
+        timestamp:
+          type: integer
+          description: Unix timestamp in seconds; must be within 30 seconds of server time.
+        report:
+          type: object
+          description: Application report data.
+          additionalProperties: true
+    ReportAccepted:
+      type: object
+      additionalProperties: false
+      required:
+        - signal_id
+        - status
+      properties:
+        signal_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          const: received
+    VerificationQuestion:
+      type: object
+      additionalProperties: false
+      required: [question]
+      properties:
+        question:
+          type: string
+          minLength: 1
+    DecisionSubmission:
+      type: object
+      additionalProperties: false
+      required: [outcome]
+      properties:
+        outcome:
+          type: string
+          enum: [credible, false, request_callback, escalate]
+        reason:
+          type: string
+          maxLength: 1000
+    DecisionReceipt:
+      type: object
+      additionalProperties: false
+      required: [decision_id, outcome, status]
+      properties:
+        decision_id:
+          type: string
+          format: uuid
+        outcome:
+          type: string
+          enum: [credible, false, request_callback, escalate]
+        status:
+          type: string
+          const: recorded
+    ConsoleIdentity:
+      type: object
+      required: [subject, role]
+      properties:
+        subject:
+          type: string
+        role:
+          type: string
+          enum: [operator, supervisor, admin]
+    AdminConfigSubmission:
+      type: object
+      additionalProperties: false
+      required: [bias, weights, thresholds, retention_periods]
+      properties:
+        bias:
+          type: number
+          minimum: -100
+          maximum: 100
+        weights:
+          type: object
+          minProperties: 1
+          additionalProperties:
+            type: number
+            minimum: 0
+            maximum: 100
+        thresholds:
+          type: object
+          additionalProperties: false
+          required: [credible, needs_verification]
+          properties:
+            credible:
+              type: integer
+              minimum: 1
+              maximum: 100
+            needs_verification:
+              type: integer
+              minimum: 0
+              maximum: 99
+        retention_periods:
+          type: object
+          additionalProperties: false
+          required: [signals_days, transcripts_days, audit_log_days]
+          properties:
+            signals_days:
+              type: integer
+              minimum: 1
+              maximum: 36500
+            transcripts_days:
+              type: integer
+              minimum: 1
+              maximum: 36500
+            audit_log_days:
+              type: integer
+              minimum: 1
+              maximum: 36500
+    ScoringConfiguration:
+      type: object
+      required: [version, bias, weights, thresholds, retention_periods]
+      properties:
+        version:
+          type: string
+        bias:
+          type: number
+        weights:
+          type: object
+          additionalProperties:
+            type: number
+        thresholds:
+          type: object
+          required: [credible, needs_verification]
+          properties:
+            credible:
+              type: number
+            needs_verification:
+              type: number
+        retention_periods:
+          $ref: "#/components/schemas/AdminConfigSubmission/properties/retention_periods"
+    ConfigVersion:
+      type: object
+      required: [version, configuration, checksum, status, submitted_by, approved_by, approved_at, previous_version, evaluation_metrics, created_at]
+      properties:
+        version:
+          type: string
+        configuration:
+          $ref: "#/components/schemas/ScoringConfiguration"
+        checksum:
+          type: string
+        status:
+          type: string
+          enum: [active, pending_approval, superseded]
+        submitted_by:
+          type: [string, "null"]
+        approved_by:
+          type: [string, "null"]
+        approved_at:
+          type: [string, "null"]
+          format: date-time
+        previous_version:
+          type: [string, "null"]
+        evaluation_metrics:
+          type: [object, "null"]
+          additionalProperties:
+            type: number
+        created_at:
+          type: [string, "null"]
+          format: date-time
+    PendingConfigVersion:
+      type: object
+      required: [version, previous_version, status, configuration, evaluation_metrics, submitted_by]
+      properties:
+        version:
+          type: string
+        previous_version:
+          type: [string, "null"]
+        status:
+          type: string
+          const: pending_approval
+        configuration:
+          $ref: "#/components/schemas/ScoringConfiguration"
+        evaluation_metrics:
+          type: [object, "null"]
+          additionalProperties:
+            type: number
+        submitted_by:
+          type: string
+    AdminConfigState:
+      type: object
+      required: [active, pending, history, last_evaluation_metrics]
+      properties:
+        active:
+          type: object
+          required: [version, configuration, evaluation_metrics]
+          properties:
+            version:
+              type: string
+            configuration:
+              $ref: "#/components/schemas/ScoringConfiguration"
+            evaluation_metrics:
+              type: [object, "null"]
+              additionalProperties:
+                type: number
+        pending:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConfigVersion"
+        history:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConfigVersion"
+        last_evaluation_metrics:
+          type: [object, "null"]
+          properties:
+            metrics:
+              type: object
+              additionalProperties:
+                type: number
+            created_at:
+              type: string
+              format: date-time
+    SupervisorOverview:
+      type: object
+      required: [window_hours, generated_at, clusters, hourly_low_trust, same_script_candidates]
+      properties:
+        window_hours:
+          type: integer
+        generated_at:
+          type: string
+          format: date-time
+        clusters:
+          type: array
+          items:
+            type: object
+        hourly_low_trust:
+          type: array
+          items:
+            type: object
+        same_script_candidates:
+          type: array
+          items:
+            type: object

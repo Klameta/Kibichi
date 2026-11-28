@@ -1,0 +1,18 @@
+{
+  "name": "@kibichi/api-client",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test tests/smoke.test.mjs tests/realtime.test.mjs tests/console-actions.test.mjs",
+    "lint": "tsc --noEmit -p tsconfig.json"
+  }
+}
