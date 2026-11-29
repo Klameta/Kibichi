@@ -5,7 +5,7 @@ This guide deploys the existing Docker Compose application to one Compute Engine
 ## 1. Prerequisites
 
 1. Install Git, OpenTofu 1.8 or newer, the Google Cloud CLI, and OpenSSH on a Linux, macOS, or WSL workstation.
-2. Use a Google Cloud project with billing enabled. The deployer needs permission to enable Compute Engine and IAM APIs, create networks/firewall rules/addresses/instances/service accounts, and attach the service account.
+2. Use a Google Cloud project with billing enabled. The deployer needs permission to enable Compute Engine, IAM, and IAP APIs, create networks/firewall rules/addresses/instances/service accounts, and attach the service account.
 3. Generate an SSH key if needed:
 
    ```sh
@@ -46,7 +46,7 @@ tofu -chdir=infra/gcp plan
 tofu -chdir=infra/gcp apply
 ```
 
-The configuration enables the Compute Engine and IAM APIs, creates a dedicated VPC/subnet, reserves one external IPv4 address, and opens only the configured application port plus TCP 22 from `allowed_ssh_cidr`. The instance uses Ubuntu 24.04, Shielded VM features, and a dedicated service account with no project roles and no OAuth scopes. It installs Docker, configures persistent host firewall rules, generates values marked `GENERATE` in `.env.example`, and starts the Compose stack. Startup metadata contains deployment settings and the public repository URL, not generated application secrets.
+The configuration enables the Compute Engine, IAM, and IAP APIs, creates a dedicated VPC/subnet, reserves one external IPv4 address, and opens only the configured application port plus restricted direct SSH and IAP TCP forwarding on port 22. The IAP rule allows Google's `35.235.240.0/20` range only to the VM's SSH tag. The instance uses Ubuntu 24.04, Shielded VM features, and a dedicated service account with no project roles and no OAuth scopes. It installs Docker, configures persistent host firewall rules, generates values marked `GENERATE` in `.env.example`, and starts the Compose stack. Startup metadata contains deployment settings and the public repository URL, not generated application secrets.
 
 After apply, print the outputs:
 
@@ -78,7 +78,15 @@ flowchart LR
   API --> W[Voice and geo workers]
 ```
 
-`google_compute_firewall.application` allows only `public_port` (443 by default). SSH is a separate rule restricted to the configured client CIDR. No direct ingress is created for PostgreSQL, Redis, MinIO, Prometheus, Loki, Grafana, or the workers. Keep SSH ingress restricted; do not use `0.0.0.0/0`.
+`google_compute_firewall.application` allows only `public_port` (443 by default). Direct SSH is restricted to the configured client CIDR; IAP TCP forwarding is separately restricted to Google's `35.235.240.0/20` range and the VM's SSH tag. No direct ingress is created for PostgreSQL, Redis, MinIO, Prometheus, Loki, Grafana, or the workers. Keep SSH ingress restricted; do not use `0.0.0.0/0`.
+
+To connect without relying on a fixed client IP, select **Connect using IAP** in the Console's SSH menu, or run:
+
+```sh
+gcloud compute ssh kibichi-app --project=PROJECT_ID --zone=ZONE --tunnel-through-iap
+```
+
+The Google account must have `roles/iap.tunnelResourceAccessor` or equivalent IAP tunnel permissions. Setting `ssh_via_tunnel_only=true` removes direct client-CIDR SSH while retaining this IAP path.
 
 For app tunnel-only mode, set `app_via_tunnel_only=true` while leaving SSH ingress enabled for your restricted CIDR. Apply the change, then start a local forward:
 

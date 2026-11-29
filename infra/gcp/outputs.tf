@@ -51,7 +51,7 @@ output "public_port" {
 }
 
 output "network_ingress" {
-  description = "The generated network ingress allowances for SSH and the application listener."
+  description = "The generated network ingress allowances for direct SSH, IAP SSH, and the application listener."
   value = {
     ssh = [
       for rule in google_compute_firewall.ssh : {
@@ -65,6 +65,16 @@ output "network_ingress" {
         ]
       }
     ]
+    ssh_iap = {
+      source_ranges = tolist(google_compute_firewall.ssh_iap.source_ranges)
+      target_tags   = tolist(google_compute_firewall.ssh_iap.target_tags)
+      allow = [
+        for grant in google_compute_firewall.ssh_iap.allow : {
+          protocol = grant.protocol
+          ports    = grant.ports
+        }
+      ]
+    }
     application = [
       for rule in google_compute_firewall.application : {
         source_ranges = tolist(rule.source_ranges)

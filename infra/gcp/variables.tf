@@ -85,7 +85,7 @@ variable "public_port" {
 }
 
 variable "ssh_via_tunnel_only" {
-  description = "When true, omit the public TCP 22 firewall rule; SSH then requires a private management path."
+  description = "When true, omit direct source-CIDR SSH ingress; IAP TCP forwarding remains available."
   type        = bool
   default     = false
 }

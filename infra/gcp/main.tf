@@ -15,6 +15,12 @@ resource "google_project_service" "iam" {
   disable_on_destroy = false
 }
 
+resource "google_project_service" "iap" {
+  project            = var.project_id
+  service            = "iap.googleapis.com"
+  disable_on_destroy = false
+}
+
 resource "google_compute_network" "app" {
   project                 = var.project_id
   name                    = "${var.name_prefix}-network"
@@ -45,6 +51,22 @@ resource "google_compute_firewall" "ssh" {
     protocol = "tcp"
     ports    = ["22"]
   }
+}
+
+resource "google_compute_firewall" "ssh_iap" {
+  project       = var.project_id
+  name          = "${var.name_prefix}-allow-ssh-iap"
+  network       = google_compute_network.app.name
+  direction     = "INGRESS"
+  source_ranges = ["35.235.240.0/20"]
+  target_tags   = [local.app_tag]
+
+  allow {
+    protocol = "tcp"
+    ports    = ["22"]
+  }
+
+  depends_on = [google_project_service.iap]
 }
 
 resource "google_compute_firewall" "application" {
@@ -138,7 +160,9 @@ resource "google_compute_instance" "app" {
 
   depends_on = [
     google_project_service.compute,
+    google_project_service.iap,
     google_compute_firewall.ssh,
+    google_compute_firewall.ssh_iap,
     google_compute_firewall.application,
   ]
 }

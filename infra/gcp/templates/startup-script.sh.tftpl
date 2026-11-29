@@ -13,11 +13,6 @@ trap bootstrap_error ERR
 exec 9>/run/kibichi-bootstrap.lock
 flock -n 9 || exit 0
 
-if [[ -f /var/lib/kibichi-bootstrap.done ]]; then
-  echo "Bootstrap already completed; skipping."
-  exit 0
-fi
-
 REPO_URL=${jsonencode(repo_url)}
 REPO_BRANCH=${jsonencode(repo_branch)}
 DOMAIN=${jsonencode(domain)}
@@ -25,6 +20,71 @@ PUBLIC_PORT=${jsonencode(public_port)}
 SSH_VIA_TUNNEL_ONLY=${jsonencode(ssh_via_tunnel_only)}
 APP_VIA_TUNNEL_ONLY=${jsonencode(app_via_tunnel_only)}
 ALLOWED_SSH_CIDR=${jsonencode(allowed_ssh_cidr)}
+
+configure_firewall() {
+  echo "Configuring persistent host and Docker firewall rules."
+  cat > /usr/local/sbin/kibichi-firewall <<FIREWALL
+#!/usr/bin/env bash
+set -Eeuo pipefail
+PUBLIC_PORT=$PUBLIC_PORT
+SSH_VIA_TUNNEL_ONLY=$SSH_VIA_TUNNEL_ONLY
+APP_VIA_TUNNEL_ONLY=$APP_VIA_TUNNEL_ONLY
+ALLOWED_SSH_CIDR=$ALLOWED_SSH_CIDR
+
+iptables -w -N KIBICHI-INPUT 2>/dev/null || true
+iptables -w -F KIBICHI-INPUT
+iptables -w -C INPUT -j KIBICHI-INPUT 2>/dev/null || iptables -w -I INPUT 1 -j KIBICHI-INPUT
+iptables -w -A KIBICHI-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -w -A KIBICHI-INPUT -i lo -j ACCEPT
+if [[ "\$SSH_VIA_TUNNEL_ONLY" != true ]]; then
+  iptables -w -A KIBICHI-INPUT -p tcp -s "\$ALLOWED_SSH_CIDR" --dport 22 -j ACCEPT
+fi
+iptables -w -A KIBICHI-INPUT -p tcp -s 35.235.240.0/20 --dport 22 -j ACCEPT
+iptables -w -A KIBICHI-INPUT -p tcp --dport 22 -j DROP
+if [[ "\$APP_VIA_TUNNEL_ONLY" == true ]]; then
+  iptables -w -A KIBICHI-INPUT -p tcp --dport "\$PUBLIC_PORT" -j DROP
+else
+  iptables -w -A KIBICHI-INPUT -p tcp --dport "\$PUBLIC_PORT" -j ACCEPT
+fi
+iptables -w -A KIBICHI-INPUT -j RETURN
+
+iptables -w -N KIBICHI-DOCKER-USER 2>/dev/null || true
+iptables -w -F KIBICHI-DOCKER-USER
+iptables -w -C DOCKER-USER -j KIBICHI-DOCKER-USER 2>/dev/null || iptables -w -I DOCKER-USER 1 -j KIBICHI-DOCKER-USER
+iptables -w -A KIBICHI-DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+if [[ "\$APP_VIA_TUNNEL_ONLY" == true ]]; then
+  iptables -w -A KIBICHI-DOCKER-USER -p tcp --dport "\$PUBLIC_PORT" -j DROP
+else
+  iptables -w -A KIBICHI-DOCKER-USER -p tcp --dport "\$PUBLIC_PORT" -j ACCEPT
+fi
+iptables -w -A KIBICHI-DOCKER-USER -j RETURN
+FIREWALL
+  chmod 0750 /usr/local/sbin/kibichi-firewall
+  cat > /etc/systemd/system/kibichi-firewall.service <<'FIREWALL_UNIT'
+[Unit]
+Description=Kibichi single-port host firewall rules
+Requires=docker.service
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/kibichi-firewall
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+FIREWALL_UNIT
+  systemctl daemon-reload
+  systemctl enable kibichi-firewall.service
+  systemctl restart kibichi-firewall.service
+}
+
+if [[ -f /var/lib/kibichi-bootstrap.done ]]; then
+  configure_firewall
+  echo "Bootstrap already completed; refreshed firewall and skipped app bootstrap."
+  exit 0
+fi
 
 export DEBIAN_FRONTEND=noninteractive
 export GIT_TERMINAL_PROMPT=0
@@ -83,60 +143,7 @@ if ! grep -qxF '/swapfile none swap sw 0 0' /etc/fstab; then
   printf '%s\n' '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
-echo "Configuring persistent host and Docker firewall rules."
-cat > /usr/local/sbin/kibichi-firewall <<FIREWALL
-#!/usr/bin/env bash
-set -Eeuo pipefail
-PUBLIC_PORT=$PUBLIC_PORT
-SSH_VIA_TUNNEL_ONLY=$SSH_VIA_TUNNEL_ONLY
-APP_VIA_TUNNEL_ONLY=$APP_VIA_TUNNEL_ONLY
-ALLOWED_SSH_CIDR=$ALLOWED_SSH_CIDR
-
-iptables -w -N KIBICHI-INPUT 2>/dev/null || true
-iptables -w -F KIBICHI-INPUT
-iptables -w -C INPUT -j KIBICHI-INPUT 2>/dev/null || iptables -w -I INPUT 1 -j KIBICHI-INPUT
-iptables -w -A KIBICHI-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-iptables -w -A KIBICHI-INPUT -i lo -j ACCEPT
-if [[ "\$SSH_VIA_TUNNEL_ONLY" != true ]]; then
-  iptables -w -A KIBICHI-INPUT -p tcp -s "\$ALLOWED_SSH_CIDR" --dport 22 -j ACCEPT
-fi
-iptables -w -A KIBICHI-INPUT -p tcp --dport 22 -j DROP
-if [[ "\$APP_VIA_TUNNEL_ONLY" == true ]]; then
-  iptables -w -A KIBICHI-INPUT -p tcp --dport "\$PUBLIC_PORT" -j DROP
-else
-  iptables -w -A KIBICHI-INPUT -p tcp --dport "\$PUBLIC_PORT" -j ACCEPT
-fi
-iptables -w -A KIBICHI-INPUT -j RETURN
-
-iptables -w -N KIBICHI-DOCKER-USER 2>/dev/null || true
-iptables -w -F KIBICHI-DOCKER-USER
-iptables -w -C DOCKER-USER -j KIBICHI-DOCKER-USER 2>/dev/null || iptables -w -I DOCKER-USER 1 -j KIBICHI-DOCKER-USER
-iptables -w -A KIBICHI-DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-if [[ "\$APP_VIA_TUNNEL_ONLY" == true ]]; then
-  iptables -w -A KIBICHI-DOCKER-USER -p tcp --dport "\$PUBLIC_PORT" -j DROP
-else
-  iptables -w -A KIBICHI-DOCKER-USER -p tcp --dport "\$PUBLIC_PORT" -j ACCEPT
-fi
-iptables -w -A KIBICHI-DOCKER-USER -j RETURN
-FIREWALL
-chmod 0750 /usr/local/sbin/kibichi-firewall
-cat > /etc/systemd/system/kibichi-firewall.service <<'FIREWALL_UNIT'
-[Unit]
-Description=Kibichi single-port host firewall rules
-Requires=docker.service
-After=docker.service
-PartOf=docker.service
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/kibichi-firewall
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-FIREWALL_UNIT
-systemctl daemon-reload
-systemctl enable --now kibichi-firewall.service
+configure_firewall
 
 echo "Hardening SSH and enabling fail2ban and unattended upgrades."
 install -d -m 0755 /etc/ssh/sshd_config.d
