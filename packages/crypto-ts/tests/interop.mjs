@@ -1,5 +1,15 @@
 // Threat model: test-only bridge for cross-language vectors; accepts only local test input.
-import { seal, openEnvelope, sign, verify, generateHpkeKeyPair } from "../dist/index.js";
+import {
+  seal,
+  openEnvelope,
+  sign,
+  verify,
+  generateHpkeKeyPair,
+  enableHybridAlgorithms,
+  KEM_REGISTRY,
+  HYBRID_X25519_ML_KEM_768,
+  HYBRID_ED25519_ML_DSA_65,
+} from "../dist/index.js";
 
 function bytes(hex) {
   if (hex.length % 2 !== 0 || !/^[0-9a-f]*$/i.test(hex)) {
@@ -40,6 +50,40 @@ if (request.operation === "keygen") {
 } else if (request.operation === "sign") {
   result = await sign(request.kid, bytes(request.key), bytes(request.message));
 } else if (request.operation === "verify") {
+  result = {
+    valid: await verify(
+      request.envelope,
+      { [request.envelope.kid]: bytes(request.key) },
+      bytes(request.message),
+    ),
+  };
+} else if (request.operation === "hybrid_encapsulate") {
+  await enableHybridAlgorithms();
+  const encapsulated = await KEM_REGISTRY.get(HYBRID_X25519_ML_KEM_768).encapsulate(
+    bytes(request.key),
+  );
+  result = {
+    encapsulation: hex(encapsulated.encapsulation),
+    sharedSecret: hex(encapsulated.sharedSecret),
+  };
+} else if (request.operation === "hybrid_decapsulate") {
+  await enableHybridAlgorithms();
+  const secret = await KEM_REGISTRY.get(HYBRID_X25519_ML_KEM_768).decapsulate(
+    bytes(request.key),
+    bytes(request.encapsulation),
+  );
+  result = { sharedSecret: hex(secret) };
+} else if (request.operation === "hybrid_sign") {
+  await enableHybridAlgorithms();
+  const envelope = await sign(
+    request.kid,
+    bytes(request.key),
+    bytes(request.message),
+    HYBRID_ED25519_ML_DSA_65,
+  );
+  result = envelope;
+} else if (request.operation === "hybrid_verify") {
+  await enableHybridAlgorithms();
   result = {
     valid: await verify(
       request.envelope,

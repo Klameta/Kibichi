@@ -193,11 +193,19 @@ function browserStorage(): Pick<Storage, "getItem" | "setItem"> | null {
 }
 
 function browserBaseUrl(): string {
-  return typeof location === "undefined" ? "http://localhost" : location.origin;
+  return typeof location === "undefined"
+    ? "http://localhost/api/"
+    : new URL("/api/", location.origin).toString();
+}
+
+function apiUrl(path: string, baseUrl: string): URL {
+  const base = new URL(baseUrl, browserBaseUrl());
+  if (!base.pathname.endsWith("/")) base.pathname += "/";
+  return new URL(path.replace(/^\/+/, ""), base);
 }
 
 function toWebSocketUrl(baseUrl: string): string {
-  const url = new URL("/v1/stream", baseUrl);
+  const url = new URL("/ws/v1/stream", baseUrl);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.toString();
 }
@@ -211,7 +219,7 @@ export class KibichiApiClient {
   private readonly maxReconnectDelayMs: number;
 
   constructor(options: ApiClientOptions = {}) {
-    this.baseUrl = options.baseUrl ?? browserBaseUrl();
+    this.baseUrl = new URL(options.baseUrl ?? browserBaseUrl(), browserBaseUrl()).toString();
     this.getAccessToken =
       options.getAccessToken ??
       (() => {
@@ -232,7 +240,7 @@ export class KibichiApiClient {
     if (!token) {
       throw new ApiRequestError("Console authentication is required.", 401);
     }
-    const response = await fetch(new URL("/v1/signals?limit=500", this.baseUrl), {
+    const response = await fetch(apiUrl("v1/signals?limit=500", this.baseUrl), {
       headers: { Authorization: `Bearer ${token}` },
       signal,
     });
@@ -249,7 +257,7 @@ export class KibichiApiClient {
   async getConsoleIdentity(signal?: AbortSignal): Promise<ConsoleIdentity> {
     const token = await this.getAccessToken();
     if (!token) throw new ApiRequestError("Console authentication is required.", 401);
-    const response = await fetch(new URL("/v1/console/me", this.baseUrl), {
+    const response = await fetch(apiUrl("v1/console/me", this.baseUrl), {
       headers: { Authorization: `Bearer ${token}` },
       signal,
     });
@@ -270,7 +278,7 @@ export class KibichiApiClient {
   async getSupervisorOverview(signal?: AbortSignal): Promise<SupervisorOverview> {
     const token = await this.getAccessToken();
     if (!token) throw new ApiRequestError("Console authentication is required.", 401);
-    const response = await fetch(new URL("/v1/supervisor/overview", this.baseUrl), {
+    const response = await fetch(apiUrl("v1/supervisor/overview", this.baseUrl), {
       headers: { Authorization: `Bearer ${token}` },
       signal,
     });
@@ -283,7 +291,7 @@ export class KibichiApiClient {
   async getAdminConfig(signal?: AbortSignal): Promise<AdminConfigState> {
     const token = await this.getAccessToken();
     if (!token) throw new ApiRequestError("Console authentication is required.", 401);
-    const response = await fetch(new URL("/v1/admin/config", this.baseUrl), {
+    const response = await fetch(apiUrl("v1/admin/config", this.baseUrl), {
       headers: { Authorization: `Bearer ${token}` },
       signal,
     });
@@ -299,7 +307,7 @@ export class KibichiApiClient {
   ): Promise<PendingConfigResponse> {
     const token = await this.getAccessToken();
     if (!token) throw new ApiRequestError("Console authentication is required.", 401);
-    const response = await fetch(new URL("/v1/admin/config", this.baseUrl), {
+    const response = await fetch(apiUrl("v1/admin/config", this.baseUrl), {
       method: "PUT",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -322,7 +330,7 @@ export class KibichiApiClient {
     const token = await this.getAccessToken();
     if (!token) throw new ApiRequestError("Console authentication is required.", 401);
     const response = await fetch(
-      new URL(`/v1/admin/config/${encodeURIComponent(version)}/approve`, this.baseUrl),
+      apiUrl(`v1/admin/config/${encodeURIComponent(version)}/approve`, this.baseUrl),
       {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
@@ -348,8 +356,8 @@ export class KibichiApiClient {
     if (!token) {
       throw new ApiRequestError("Console authentication is required.", 401);
     }
-    const url = new URL(
-      `/v1/signals/${encodeURIComponent(signalId)}/question`,
+    const url = apiUrl(
+      `v1/signals/${encodeURIComponent(signalId)}/question`,
       this.baseUrl,
     );
     url.searchParams.set("locale", locale);
@@ -377,7 +385,7 @@ export class KibichiApiClient {
       throw new ApiRequestError("Console authentication is required.", 401);
     }
     const response = await fetch(
-      new URL(`/v1/signals/${encodeURIComponent(signalId)}/decision`, this.baseUrl),
+      apiUrl(`v1/signals/${encodeURIComponent(signalId)}/decision`, this.baseUrl),
       {
         method: "POST",
         headers: {
@@ -405,6 +413,7 @@ export class KibichiApiClient {
 
   subscribeRealtime(handlers: RealtimeHandlers): RealtimeSubscription {
     let active = true;
+    let authenticationRequired = false;
     let socket: WebSocket | undefined;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let retryCount = 0;
@@ -416,9 +425,15 @@ export class KibichiApiClient {
       lastSeq = sequence;
       this.storage?.setItem("kibichi_realtime_last_seq", sequence);
     };
+    const requireAuthentication = (currentSocket: WebSocket, reason: string) => {
+      if (socket !== currentSocket) return;
+      authenticationRequired = true;
+      status("unauthenticated");
+      currentSocket.close(4401, reason);
+    };
 
     const scheduleReconnect = () => {
-      if (!active || retryTimer !== undefined || resyncInProgress) return;
+      if (!active || authenticationRequired || retryTimer !== undefined || resyncInProgress) return;
       const delay = Math.min(
         this.reconnectDelayMs * 2 ** Math.min(retryCount, 5),
         this.maxReconnectDelayMs,
@@ -438,13 +453,13 @@ export class KibichiApiClient {
       try {
         token = await this.getAccessToken();
       } catch {
+        authenticationRequired = true;
         status("unauthenticated");
-        scheduleReconnect();
         return;
       }
       if (!token) {
+        authenticationRequired = true;
         status("unauthenticated");
-        scheduleReconnect();
         return;
       }
       try {
@@ -454,6 +469,7 @@ export class KibichiApiClient {
         return;
       }
       const currentSocket = socket;
+      let currentToken = token;
       currentSocket.onopen = () => {
         retryCount = 0;
         currentSocket.send(
@@ -478,15 +494,20 @@ export class KibichiApiClient {
           return;
         }
         if (event.type === "auth_required") {
-          void Promise.resolve(this.getAccessToken())
+          void Promise.resolve()
+            .then(() => this.getAccessToken())
             .then((refreshToken) => {
-              if (!refreshToken || currentSocket.readyState !== WebSocket.OPEN) {
-                currentSocket.close(4401, "token_refresh_unavailable");
+              if (!refreshToken || refreshToken === currentToken) {
+                requireAuthentication(currentSocket, "token_refresh_unavailable");
                 return;
               }
+              if (currentSocket.readyState !== WebSocket.OPEN) {
+                return;
+              }
+              currentToken = refreshToken;
               currentSocket.send(JSON.stringify({ type: "reauth", token: refreshToken }));
             })
-            .catch(() => currentSocket.close(4401, "token_refresh_failed"));
+            .catch(() => requireAuthentication(currentSocket, "token_refresh_failed"));
           return;
         }
         if (event.type === "resync" && typeof event.latest_seq === "string") {
@@ -512,9 +533,13 @@ export class KibichiApiClient {
           event.type === "transcript.partial"
         ) {
           handlers.onEvent(event);
-        } else if (event.type === "error" && event.code === "token_expired") {
-          status("unauthenticated");
-          currentSocket.close(4401, "token_expired");
+        } else if (
+          event.type === "error" &&
+          ["identity_changed", "invalid_token", "token_expired", "unauthorized"].includes(
+            String(event.code),
+          )
+        ) {
+          requireAuthentication(currentSocket, String(event.code));
         }
       };
       currentSocket.onerror = () => status("disconnected");

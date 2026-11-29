@@ -39,10 +39,10 @@ const signals = {
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => sessionStorage.setItem("kibichi_console_access_token", "e2e-token"));
-  await page.route("**/v1/console/me", (route) =>
+  await page.route("**/api/v1/console/me", (route) =>
     route.fulfill({ json: { subject: "operator-1", role: "operator" } }),
   );
-  await page.route("**/v1/supervisor/overview", (route) =>
+  await page.route("**/api/v1/supervisor/overview", (route) =>
     route.fulfill({
       json: {
         window_hours: 24,
@@ -53,16 +53,16 @@ test.beforeEach(async ({ page }) => {
       },
     }),
   );
-  await page.route("**/v1/admin/config", (route) =>
+  await page.route("**/api/v1/admin/config", (route) =>
     route.fulfill({ status: 403, json: { detail: "Admin access is required." } }),
   );
-  await page.route("**/v1/signals?*", (route) =>
+  await page.route("**/api/v1/signals?*", (route) =>
     route.fulfill({ json: signals }),
   );
-  await page.route("**/v1/signals/*/question?*", (route) =>
+  await page.route("**/api/v1/signals/*/question?*", (route) =>
     route.fulfill({ json: { question: "What is the safest nearby landmark?" } }),
   );
-  await page.routeWebSocket("**/v1/stream", (socket) => {
+  await page.routeWebSocket("**/ws/v1/stream", (socket) => {
     socket.onMessage((message) => {
       if (typeof message !== "string") return;
       const request = JSON.parse(message) as { type?: string };
@@ -99,7 +99,7 @@ test("has no critical axe violations", async ({ page }) => {
 
 test("reads location, live transcript, evidence, and performs all four decisions", async ({ page }) => {
   const decisions: Array<{ outcome: string; reason?: string }> = [];
-  await page.route("**/v1/signals/*/decision", async (route) => {
+  await page.route("**/api/v1/signals/*/decision", async (route) => {
     const body = route.request().postDataJSON() as { outcome: string; reason?: string };
     decisions.push(body);
     await route.fulfill({
@@ -149,7 +149,7 @@ test("reads location, live transcript, evidence, and performs all four decisions
 });
 
 test("rolls back optimistic decision state after a failed request and supports shortcuts", async ({ page }) => {
-  await page.route("**/v1/signals/*/decision", async (route) => {
+  await page.route("**/api/v1/signals/*/decision", async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 150));
     await route.fulfill({ status: 503, json: { detail: "Decision service unavailable" } });
   });
@@ -172,7 +172,7 @@ test("operator cannot open the supervisor or admin workspaces", async ({ page })
   await expect(page.getByRole("button", { name: "Admin", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Supervisor", exact: true })).toHaveCount(0);
   const denied = await page.evaluate(async () => {
-    const response = await fetch("/v1/admin/config", {
+    const response = await fetch("/api/v1/admin/config", {
       headers: { Authorization: "Bearer e2e-token" },
     });
     return response.status;
@@ -181,12 +181,12 @@ test("operator cannot open the supervisor or admin workspaces", async ({ page })
 });
 
 test("supervisor sees cluster map, correlated signals, hourly trust rates and script candidates", async ({ page }) => {
-  await page.unroute("**/v1/console/me");
-  await page.unroute("**/v1/supervisor/overview");
-  await page.route("**/v1/console/me", (route) =>
+  await page.unroute("**/api/v1/console/me");
+  await page.unroute("**/api/v1/supervisor/overview");
+  await page.route("**/api/v1/console/me", (route) =>
     route.fulfill({ json: { subject: "supervisor-1", role: "supervisor" } }),
   );
-  await page.route("**/v1/supervisor/overview", (route) =>
+  await page.route("**/api/v1/supervisor/overview", (route) =>
     route.fulfill({
       json: {
         window_hours: 24,
@@ -245,9 +245,9 @@ test("supervisor sees cluster map, correlated signals, hourly trust rates and sc
 
 test("admin stages a config, reviews the diff and metrics, then requires another admin to approve", async ({ page }) => {
   let currentSubject = "admin-one";
-  await page.unroute("**/v1/console/me");
-  await page.unroute("**/v1/admin/config");
-  await page.route("**/v1/console/me", (route) =>
+  await page.unroute("**/api/v1/console/me");
+  await page.unroute("**/api/v1/admin/config");
+  await page.route("**/api/v1/console/me", (route) =>
     route.fulfill({ json: { subject: currentSubject, role: "admin" } }),
   );
 
@@ -283,7 +283,7 @@ test("admin stages a config, reviews the diff and metrics, then requires another
       created_at: new Date().toISOString(),
     },
   };
-  await page.route("**/v1/admin/config", async (route) => {
+  await page.route("**/api/v1/admin/config", async (route) => {
     if (route.request().method() === "GET") {
       await route.fulfill({ json: state });
       return;
@@ -319,7 +319,7 @@ test("admin stages a config, reviews the diff and metrics, then requires another
       },
     });
   });
-  await page.route("**/v1/admin/config/admin-v5/approve", async (route) => {
+  await page.route("**/api/v1/admin/config/admin-v5/approve", async (route) => {
     const approvedBy = currentSubject;
     const candidate = state.pending[0] as Record<string, unknown>;
     const configuration = candidate.configuration as typeof activeConfiguration;

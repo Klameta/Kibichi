@@ -65,6 +65,8 @@ resource "oci_core_network_security_group" "application" {
 
 # Allow TCP 22 only from the operator's explicitly configured trusted IPv4 CIDR.
 resource "oci_core_network_security_group_security_rule" "ssh" {
+  count = var.ssh_via_tunnel_only ? 0 : 1
+
   description               = "Allow SSH only from the configured trusted CIDR."
   direction                 = "INGRESS"
   network_security_group_id = oci_core_network_security_group.application.id
@@ -81,9 +83,11 @@ resource "oci_core_network_security_group_security_rule" "ssh" {
   }
 }
 
-# Allow public HTTP on TCP 80 so the reverse proxy can serve web traffic.
-resource "oci_core_network_security_group_security_rule" "http" {
-  description               = "Allow public HTTP traffic on TCP port 80."
+# Allow public access on exactly the configured application listener port.
+resource "oci_core_network_security_group_security_rule" "application" {
+  count = var.app_via_tunnel_only ? 0 : 1
+
+  description               = "Allow public traffic only on the configured application port."
   direction                 = "INGRESS"
   network_security_group_id = oci_core_network_security_group.application.id
   protocol                  = "6"
@@ -93,46 +97,8 @@ resource "oci_core_network_security_group_security_rule" "http" {
 
   tcp_options {
     destination_port_range {
-      max = 80
-      min = 80
-    }
-  }
-}
-
-# Allow public HTTPS on TCP 443 for TLS-protected web traffic.
-resource "oci_core_network_security_group_security_rule" "https" {
-  description               = "Allow public HTTPS traffic on TCP port 443."
-  direction                 = "INGRESS"
-  network_security_group_id = oci_core_network_security_group.application.id
-  protocol                  = "6"
-  source                    = "0.0.0.0/0"
-  source_type               = "CIDR_BLOCK"
-  stateless                 = false
-
-  tcp_options {
-    destination_port_range {
-      max = 443
-      min = 443
-    }
-  }
-}
-
-# Allow public TCP 8080 only when the explicit demo exposure opt-in is enabled.
-resource "oci_core_network_security_group_security_rule" "demo" {
-  count = var.expose_demo_port ? 1 : 0
-
-  description               = "Optionally expose the demo service publicly on TCP port 8080."
-  direction                 = "INGRESS"
-  network_security_group_id = oci_core_network_security_group.application.id
-  protocol                  = "6"
-  source                    = "0.0.0.0/0"
-  source_type               = "CIDR_BLOCK"
-  stateless                 = false
-
-  tcp_options {
-    destination_port_range {
-      max = 8080
-      min = 8080
+      max = var.public_port
+      min = var.public_port
     }
   }
 }

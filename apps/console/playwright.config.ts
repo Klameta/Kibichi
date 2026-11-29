@@ -2,6 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./e2e",
+  testIgnore: ["single-port.spec.ts"],
   fullyParallel: true,
   reporter: "list",
   use: {

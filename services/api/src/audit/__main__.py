@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, time, timedelta, timezone
 import logging
 import os
-from pathlib import Path
 import sys
 import time as time_module
+from datetime import datetime, time, timedelta, timezone
+from pathlib import Path
 
 import sqlalchemy as sa
 
@@ -54,7 +54,9 @@ def _verify_database_chain() -> bool:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m audit")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    verify_parser = subparsers.add_parser("verify", help="verify a signed audit pack offline")
+    verify_parser = subparsers.add_parser(
+        "verify", help="verify a signed audit pack offline"
+    )
     verify_parser.add_argument("pack", help="Path to the audit pack ZIP.")
     chain_parser = subparsers.add_parser(
         "verify-chain",
@@ -77,10 +79,15 @@ def main(argv: list[str] | None = None) -> int:
         except (AuditPackError, OSError) as error:
             print(f"Audit pack verification failed: {error}", file=sys.stderr)
             return 1
+        signers = manifest.get("signer_public_keys_sha256")
+        signer_summary = (
+            ", ".join(sorted(signers))
+            if isinstance(signers, dict)
+            else manifest.get("signer_public_key_sha256", "legacy")
+        )
         print(
             "Audit pack verified: "
-            f"signal {manifest['signal_id']}, signer "
-            f"{manifest['signer_public_key_sha256']}."
+            f"signal {manifest['signal_id']}, signer(s) {signer_summary}."
         )
         return 0
 

@@ -126,34 +126,34 @@ function basemapStyle(tileUrl: string): maplibregl.StyleSpecification {
       },
     },
     layers: [
-      { id: "background", type: "background", paint: { "background-color": "#edf2f6" } },
+      { id: "background", type: "background", paint: { "background-color": "#0c1929" } },
       {
         id: "landcover",
         type: "fill",
         source: "local",
         "source-layer": "landcover",
-        paint: { "fill-color": "#e4ece4", "fill-opacity": 0.7 },
+        paint: { "fill-color": "#152638", "fill-opacity": 0.7 },
       },
       {
         id: "water",
         type: "fill",
         source: "local",
         "source-layer": "water",
-        paint: { "fill-color": "#c7dce9" },
+        paint: { "fill-color": "#102d43" },
       },
       {
         id: "buildings",
         type: "fill",
         source: "local",
         "source-layer": "building",
-        paint: { "fill-color": "#d9d4cc", "fill-opacity": 0.72 },
+        paint: { "fill-color": "#223448", "fill-opacity": 0.72 },
       },
       {
         id: "roads",
         type: "line",
         source: "local",
         "source-layer": "transportation",
-        paint: { "line-color": "#fffdf9", "line-width": ["interpolate", ["linear"], ["zoom"], 10, 0.4, 16, 3] },
+        paint: { "line-color": "#40536a", "line-width": ["interpolate", ["linear"], ["zoom"], 10, 0.4, 16, 3] },
       },
       {
         id: "place-labels",
@@ -164,7 +164,7 @@ function basemapStyle(tileUrl: string): maplibregl.StyleSpecification {
           "text-field": ["coalesce", ["get", "name:en"], ["get", "name"]],
           "text-size": 11,
         },
-        paint: { "text-color": "#35475b", "text-halo-color": "#fff", "text-halo-width": 1 },
+        paint: { "text-color": "#b6c8dc", "text-halo-color": "#0c1929", "text-halo-width": 1 },
       },
     ],
   };
@@ -196,7 +196,7 @@ export function SignalMap({
     try {
       installProtocol();
       const tileUrl = new URL(
-        import.meta.env.VITE_PMTILES_URL ?? "/maps/sofia.pmtiles",
+        import.meta.env.VITE_PMTILES_URL ?? "/tiles/sofia.pmtiles",
         window.location.origin,
       ).toString();
       map = new maplibregl.Map({
@@ -281,7 +281,7 @@ export function ClusterMap({ clusters, labels }: ClusterMapProps) {
     try {
       installProtocol();
       const tileUrl = new URL(
-        import.meta.env.VITE_PMTILES_URL ?? "/maps/sofia.pmtiles",
+        import.meta.env.VITE_PMTILES_URL ?? "/tiles/sofia.pmtiles",
         window.location.origin,
       ).toString();
       map = new maplibregl.Map({

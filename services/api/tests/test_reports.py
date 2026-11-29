@@ -1,17 +1,15 @@
 import base64
-from concurrent.futures import ThreadPoolExecutor
 import json
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import fakeredis
-from fastapi.testclient import TestClient
 import pytest
 import sqlalchemy as sa
-from sqlalchemy.engine import URL
-
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
 from kibichi_api.main import app
 from kibichi_api.models import devices, metadata, report_idempotency, signals
 from kibichi_api.reports import (
@@ -21,6 +19,8 @@ from kibichi_api.reports import (
     get_engine,
     get_redis_client,
 )
+from kibichi_crypto import sign
+from sqlalchemy.engine import URL
 
 
 def _request_body():
@@ -48,9 +48,13 @@ def _signal_count(engine):
 
 def _signal_by_id(engine, signal_id):
     with engine.connect() as connection:
-        return connection.execute(
-            sa.select(signals).where(signals.c.signal_id == signal_id)
-        ).mappings().one()
+        return (
+            connection.execute(
+                sa.select(signals).where(signals.c.signal_id == signal_id)
+            )
+            .mappings()
+            .one()
+        )
 
 
 def _event_for(subscriber, signal_id):
@@ -124,7 +128,10 @@ def test_happy_path_persists_signal_and_publishes_event(test_client):
     signal = _signal_by_id(engine, response.json()["signal_id"])
     assert signal["payload"] == body
     assert signal["flags"] == []
-    assert _event_for(subscriber, response.json()["signal_id"])["event"] == "signal.created"
+    assert (
+        _event_for(subscriber, response.json()["signal_id"])["event"]
+        == "signal.created"
+    )
     subscriber.close()
 
 
@@ -217,9 +224,12 @@ def test_idempotency_key_returns_stored_response(test_client):
     assert first.json() == second.json()
     assert _signal_count(engine) == 1
     with engine.connect() as connection:
-        assert connection.scalar(
-            sa.select(sa.func.count()).select_from(report_idempotency)
-        ) == 1
+        assert (
+            connection.scalar(
+                sa.select(sa.func.count()).select_from(report_idempotency)
+            )
+            == 1
+        )
 
 
 def test_oversized_request_body_is_rejected(test_client):
@@ -240,6 +250,110 @@ def test_oversized_request_body_is_rejected(test_client):
     assert response.status_code == 413
 
 
+def test_post_quantum_key_and_signature_sizes_fit_http_limits(test_client):
+    client, engine, _, _ = test_client
+    pq_public_key = bytes([7]) * 1952
+    pq_signature = bytes([8]) * 3381
+    with engine.begin() as connection:
+        connection.execute(
+            sa.insert(devices).values(
+                device_id="pq-sized-device",
+                public_key=pq_public_key,
+                public_key_alg="ED25519-ML-DSA-65",
+                public_key_kid="pq-sized-kid",
+                active=True,
+            )
+        )
+    body = {**_request_body(), "device_id": "pq-sized-device"}
+    signature_envelope = {
+        "v": 2,
+        "alg": "ED25519-ML-DSA-65",
+        "kid": "pq-sized-kid",
+        "nonce": "",
+        "ct": base64.urlsafe_b64encode(pq_signature).decode("ascii").rstrip("="),
+    }
+    encoded_signature = (
+        base64.urlsafe_b64encode(
+            json.dumps(signature_envelope, separators=(",", ":")).encode("utf-8")
+        )
+        .decode("ascii")
+        .rstrip("=")
+    )
+
+    response = client.post(
+        "/v1/reports",
+        json=body,
+        headers={
+            "Idempotency-Key": str(uuid.uuid4()),
+            "X-Device-Signature": encoded_signature,
+        },
+    )
+
+    assert response.status_code == 202
+    assert _signal_by_id(engine, response.json()["signal_id"])["flags"] == [
+        "bad_signature"
+    ]
+    with engine.connect() as connection:
+        assert (
+            connection.scalar(
+                sa.select(devices.c.public_key).where(
+                    devices.c.device_id == "pq-sized-device"
+                )
+            )
+            == pq_public_key
+        )
+
+
+def test_device_report_accepts_dual_signed_key_rotation(test_client):
+    client, engine, _, _ = test_client
+    old_private_key = Ed25519PrivateKey.generate()
+    current_private_key = Ed25519PrivateKey.generate()
+    old_seed = old_private_key.private_bytes_raw()
+    current_seed = current_private_key.private_bytes_raw()
+    old_public_key = old_private_key.public_key().public_bytes_raw()
+    current_public_key = current_private_key.public_key().public_bytes_raw()
+    with engine.begin() as connection:
+        connection.execute(
+            sa.insert(devices).values(
+                device_id="rotating-device",
+                public_key=current_public_key,
+                public_key_alg="ED25519",
+                public_key_kid="device-current",
+                previous_public_key=old_public_key,
+                previous_public_key_alg="ED25519",
+                previous_public_key_kid="device-previous",
+                active=True,
+            )
+        )
+    body = {**_request_body(), "device_id": "rotating-device"}
+    message = canonical_report_bytes(ReportSubmission.model_validate(body))
+    signatures = [
+        sign("device-previous", old_seed, message),
+        sign("device-current", current_seed, message),
+    ]
+    encoded_signature = (
+        base64.urlsafe_b64encode(
+            json.dumps({"signatures": signatures}, separators=(",", ":")).encode(
+                "utf-8"
+            )
+        )
+        .decode("ascii")
+        .rstrip("=")
+    )
+
+    response = client.post(
+        "/v1/reports",
+        json=body,
+        headers={
+            "Idempotency-Key": str(uuid.uuid4()),
+            "X-Device-Signature": encoded_signature,
+        },
+    )
+
+    assert response.status_code == 202
+    assert _signal_by_id(engine, response.json()["signal_id"])["flags"] == []
+
+
 def test_rate_limit_only_adds_a_flag(test_client, monkeypatch):
     from kibichi_api import reports
 
@@ -258,6 +372,26 @@ def test_rate_limit_only_adds_a_flag(test_client, monkeypatch):
 
     assert [response.status_code for response in responses] == [202, 202]
     assert _signal_by_id(engine, responses[1].json()["signal_id"])["flags"] == [
+        "rate_limited"
+    ]
+
+
+def test_ip_rate_limit_accepts_signal_and_marks_it(test_client, monkeypatch):
+    from kibichi_api import reports
+
+    client, engine, _, private_key = test_client
+    monkeypatch.setattr(reports, "_apply_rate_limit_flag", lambda *_: False)
+    monkeypatch.setattr(reports, "_apply_ip_rate_limit_flag", lambda *_: True)
+    body = _request_body()
+
+    response = client.post(
+        "/v1/reports",
+        json=body,
+        headers=_headers(private_key, body),
+    )
+
+    assert response.status_code == 202
+    assert _signal_by_id(engine, response.json()["signal_id"])["flags"] == [
         "rate_limited"
     ]
 

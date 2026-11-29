@@ -1,0 +1,15 @@
+# Copy this file to terraform.tfvars and replace the example values.
+project_id         = "replace-with-google-cloud-project-id"
+region             = "us-central1"
+zone               = "us-central1-a"
+machine_type       = "e2-standard-4"
+boot_disk_size_gb  = 100
+ssh_public_key_path = "~/.ssh/id_ed25519.pub"
+allowed_ssh_cidr   = "198.51.100.10/32" # Documentation-only address; replace with your trusted client CIDR.
+public_port        = 443
+ssh_via_tunnel_only = false
+app_via_tunnel_only = false
+app_repo_url       = "https://github.com/Klameta/Kibichi.git"
+app_repo_branch    = "main"
+name_prefix        = "kibichi"
+domain             = "" # Optional: set a public DNS name; empty uses <public-ip-with-dashes>.sslip.io.

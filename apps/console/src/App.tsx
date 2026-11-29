@@ -2,6 +2,7 @@ import { useQuery, useQueryClient, QueryClient, QueryClientProvider } from "@tan
 import {
   AlertCircle,
   AudioLines,
+  Activity,
   CheckCircle2,
   CircleHelp,
   CircleX,
@@ -10,11 +11,13 @@ import {
   Radio,
   ShieldAlert,
   ShieldCheck,
+  Settings,
   Siren,
   Sun,
   TriangleAlert,
 } from "lucide-react";
 import {
+  type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
   useEffect,
@@ -41,7 +44,7 @@ import { SignalDetailScreen } from "./components/SignalDetailScreen";
 
 const SIGNALS_QUERY_KEY = ["signals"] as const;
 const defaultApiClient = new KibichiApiClient({
-  baseUrl: import.meta.env.VITE_API_BASE_URL,
+  baseUrl: import.meta.env.VITE_API_BASE_URL ?? "/api/",
 });
 
 export interface ConsoleApi extends OperationsApi {
@@ -505,6 +508,85 @@ function detectLocale(): Locale {
     : "en";
 }
 
+function DemoSignIn({
+  locale,
+  onAuthenticated,
+}: {
+  locale: Locale;
+  onAuthenticated: () => Promise<void>;
+}) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError("");
+    setSubmitting(true);
+    try {
+      const baseUrl = new URL(
+        import.meta.env.VITE_API_BASE_URL ?? "/api/",
+        window.location.origin,
+      );
+      if (!baseUrl.pathname.endsWith("/")) baseUrl.pathname += "/";
+      const response = await fetch(new URL("v1/auth/demo/login", baseUrl), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      const body: unknown = await response.json();
+      if (!response.ok || !isRecord(body) || typeof body.access_token !== "string") {
+        setError(translate(locale, "auth.demoFailed"));
+        return;
+      }
+      sessionStorage.setItem("kibichi_console_access_token", body.access_token);
+      setPassword("");
+      await onAuthenticated();
+    } catch {
+      setError(translate(locale, "auth.demoFailed"));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="queue-state queue-state--error">
+      <form className="demo-login" onSubmit={(event) => void submit(event)}>
+        <div>
+          <h2>{translate(locale, "queue.unauthenticated")}</h2>
+          <p>{translate(locale, "queue.signIn")}</p>
+        </div>
+        <label className="demo-login__field" htmlFor="demo-username">
+          {translate(locale, "auth.username")}
+          <input
+            autoComplete="username"
+            id="demo-username"
+            onChange={(event) => setUsername(event.target.value)}
+            required
+            value={username}
+          />
+        </label>
+        <label className="demo-login__field" htmlFor="demo-password">
+          {translate(locale, "auth.password")}
+          <input
+            autoComplete="current-password"
+            id="demo-password"
+            onChange={(event) => setPassword(event.target.value)}
+            required
+            type="password"
+            value={password}
+          />
+        </label>
+        {error && <p className="demo-login__error" role="alert">{error}</p>}
+        <Button disabled={submitting} type="submit">
+          {submitting ? translate(locale, "auth.signingIn") : translate(locale, "auth.signIn")}
+        </Button>
+      </form>
+    </div>
+  );
+}
+
 function readTheme(): "dark" | "light" {
   try {
     const saved = localStorage.getItem("kibichi_console_theme");
@@ -512,16 +594,16 @@ function readTheme(): "dark" | "light" {
   } catch {
     // Theme preference storage is optional.
   }
-  return typeof matchMedia !== "undefined" && matchMedia("(prefers-color-scheme: dark)").matches
-    ? "dark"
-    : "light";
+    return "dark";
 }
 
 function LiveQueue({ client, initialLocale }: Required<AppProps>) {
   const queryClient = useQueryClient();
+  const demoAuthEnabled = import.meta.env.VITE_DEMO_AUTH_ENABLED === "true";
   const [locale, setLocale] = useState<Locale>(initialLocale);
   const [theme, setTheme] = useState<"dark" | "light">(readTheme);
   const [connection, setConnection] = useState<RealtimeStatus>("connecting");
+  const [authGeneration, setAuthGeneration] = useState(0);
   const [clock, setClock] = useState(Date.now());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedView, setSelectedView] = useState<"queue" | "supervisor" | "admin">("queue");
@@ -574,7 +656,13 @@ function LiveQueue({ client, initialLocale }: Required<AppProps>) {
   useEffect(() => {
     if (!signalsQuery.data) return;
     const subscription = client.subscribeRealtime({
-      onStatus: setConnection,
+      onStatus: (status) => {
+        setConnection(status);
+        if (status === "unauthenticated") {
+          void queryClient.invalidateQueries({ queryKey: SIGNALS_QUERY_KEY });
+          void queryClient.invalidateQueries({ queryKey: ["console-identity"] });
+        }
+      },
       onResync: async () => {
         await queryClient.fetchQuery({
           queryKey: SIGNALS_QUERY_KEY,
@@ -604,7 +692,7 @@ function LiveQueue({ client, initialLocale }: Required<AppProps>) {
       },
     });
     return () => subscription.close();
-  }, [client, locale, queryClient, signalsQuery.data !== undefined]);
+  }, [authGeneration, client, locale, queryClient, signalsQuery.data !== undefined]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -667,21 +755,22 @@ function LiveQueue({ client, initialLocale }: Required<AppProps>) {
       <a className="skip-link" href="#main-content">
         {translate(locale, "queue.skipToContent")}
       </a>
-      <header className="topbar">
+      <aside className="console-sidebar">
         <a className="brand" href="#main-content" aria-label={translate(locale, "queue.brand")}>
           <span className="brand__mark"><ShieldCheck aria-hidden="true" size={20} /></span>
-          <span>{translate(locale, "queue.brand")}</span>
-          <span className="brand__divider" aria-hidden="true" />
-          <span className="brand__workspace">{translate(locale, "queue.eyebrow")}</span>
+          <span className="brand__name">{translate(locale, "queue.brand")}</span>
         </a>
+        <p className="sidebar-caption">{translate(locale, "queue.eyebrow")}</p>
         <nav aria-label={translate(locale, "ops.navigation")} className="operations-nav">
+          <p className="operations-nav__label">{translate(locale, "ops.navigation")}</p>
           <button
             aria-current={selectedView === "queue" ? "page" : undefined}
             className={selectedView === "queue" ? "operations-nav__item is-active" : "operations-nav__item"}
             onClick={() => setSelectedView("queue")}
             type="button"
           >
-            {translate(locale, "nav.queue")}
+            <Radio aria-hidden="true" size={17} />
+            <span>{translate(locale, "nav.queue")}</span>
           </button>
           {(identity.role === "supervisor" || identity.role === "admin") && (
             <button
@@ -690,7 +779,8 @@ function LiveQueue({ client, initialLocale }: Required<AppProps>) {
               onClick={() => setSelectedView("supervisor")}
               type="button"
             >
-              {translate(locale, "nav.supervisor")}
+              <Activity aria-hidden="true" size={17} />
+              <span>{translate(locale, "nav.supervisor")}</span>
             </button>
           )}
           {identity.role === "admin" && (
@@ -700,118 +790,165 @@ function LiveQueue({ client, initialLocale }: Required<AppProps>) {
               onClick={() => setSelectedView("admin")}
               type="button"
             >
-              {translate(locale, "nav.admin")}
+              <Settings aria-hidden="true" size={17} />
+              <span>{translate(locale, "nav.admin")}</span>
             </button>
           )}
         </nav>
-        <div className="topbar__actions">
-          <Badge className={`connection-badge connection-badge--${connection}`}>
-            <span aria-hidden="true" className="connection-dot" />
-            {statusText(connection, locale)}
-          </Badge>
-          <Button
-            aria-label={translate(locale, theme === "dark" ? "queue.lightMode" : "queue.darkMode")}
-            onClick={() => setTheme((previous) => previous === "dark" ? "light" : "dark")}
-            size="icon"
-            variant="ghost"
-          >
-            {theme === "dark" ? <Sun aria-hidden="true" size={18} /> : <Moon aria-hidden="true" size={18} />}
-          </Button>
-          <Button
-            aria-label={translate(locale, "queue.locale")}
-            onClick={() => setLocale((previous) => previous === "en" ? "bg" : "en")}
-            variant="outline"
-          >
-            {locale === "en" ? "BG" : "EN"}
-          </Button>
-          <span className="operator-avatar" aria-hidden="true">
-            {identity.role === "admin" ? "AD" : identity.role === "supervisor" ? "SV" : "OP"}
-          </span>
+        <div className="sidebar-footer">
+          <ShieldCheck aria-hidden="true" size={17} />
+          <span>{translate(locale, "queue.footerNote")}</span>
         </div>
-      </header>
+      </aside>
 
-      {selectedView === "supervisor" ? (
-        <SupervisorView api={client} locale={locale} />
-      ) : selectedView === "admin" ? (
-        <AdminView api={client} identity={identity} locale={locale} />
-      ) : (
-      <main className="queue-main" id="main-content">
-        <div className="queue-heading">
-          <div>
-            <div className="queue-heading__eyebrow">
-              <span className="live-indicator" aria-hidden="true" />
-              {translate(locale, "queue.live")}
-            </div>
-            <h1>{translate(locale, "queue.title")}</h1>
-            <p>{translate(locale, "queue.subtitle")}</p>
+      <div className="console-workspace">
+        <header className="topbar">
+          <div className="topbar__context">
+            <span>{translate(locale, "queue.eyebrow")}</span>
+            <strong>
+              {selectedView === "queue"
+                ? translate(locale, "nav.queue")
+                : translate(locale, selectedView === "supervisor" ? "nav.supervisor" : "nav.admin")}
+            </strong>
           </div>
-          <div className="queue-heading__count" aria-live="polite">
-            <span>{signalsQuery.data?.count ?? 0}</span>
-            <span>{translate(locale, "queue.signalCount", { count: signalsQuery.data?.count ?? 0 })}</span>
+          <div className="topbar__actions">
+            <Badge className={`connection-badge connection-badge--${connection}`}>
+              <span aria-hidden="true" className="connection-dot" />
+              {statusText(connection, locale)}
+            </Badge>
+            <Button
+              aria-label={translate(locale, theme === "dark" ? "queue.lightMode" : "queue.darkMode")}
+              onClick={() => setTheme((previous) => previous === "dark" ? "light" : "dark")}
+              size="icon"
+              variant="ghost"
+            >
+              {theme === "dark" ? <Sun aria-hidden="true" size={18} /> : <Moon aria-hidden="true" size={18} />}
+            </Button>
+            <Button
+              aria-label={translate(locale, "queue.locale")}
+              onClick={() => setLocale((previous) => previous === "en" ? "bg" : "en")}
+              variant="outline"
+            >
+              {locale === "en" ? "BG" : "EN"}
+            </Button>
+            <span className="operator-avatar" aria-hidden="true">
+              {identity.role === "admin" ? "AD" : identity.role === "supervisor" ? "SV" : "OP"}
+            </span>
           </div>
-        </div>
+        </header>
 
-        <p className="keyboard-hint">
-          <kbd>J</kbd> / <kbd>K</kbd> {translate(locale, "queue.keyboardNavigate")} · <kbd>Enter</kbd> {translate(locale, "queue.keyboardOpen")}
-        </p>
-
-        <section aria-label={translate(locale, "queue.title")} aria-busy={signalsQuery.isLoading}>
-          {signalsQuery.isLoading && (
-            <div className="queue-state" role="status">
-              <span className="loading-spinner" aria-hidden="true" />
-              {translate(locale, "queue.loading")}
-            </div>
-          )}
-          {signalsQuery.isError && (
-            <div className="queue-state queue-state--error" role="alert">
-              <AlertCircle aria-hidden="true" size={20} />
-              <div>
-                <h2>{errorNeedsAuth ? translate(locale, "queue.unauthenticated") : translate(locale, "queue.loadError")}</h2>
-                <p>{errorNeedsAuth ? translate(locale, "queue.signIn") : translate(locale, "queue.loadError")}</p>
-                <Button onClick={() => void signalsQuery.refetch()} type="button" variant="outline">
-                  {translate(locale, "queue.retry")}
-                </Button>
+        {selectedView === "supervisor" ? (
+          <SupervisorView api={client} locale={locale} />
+        ) : selectedView === "admin" ? (
+          <AdminView api={client} identity={identity} locale={locale} />
+        ) : (
+        <main className="queue-main" id="main-content">
+          <div className="queue-heading">
+            <div>
+              <div className="queue-heading__eyebrow">
+                <span className="live-indicator" aria-hidden="true" />
+                {translate(locale, "queue.live")}
               </div>
+              <h1>{translate(locale, "queue.title")}</h1>
+              <p>{translate(locale, "queue.subtitle")}</p>
             </div>
-          )}
-          {signalsQuery.isSuccess && signals.length === 0 && (
-            <div className="queue-state queue-state--empty">
-              <span className="empty-icon"><Radio aria-hidden="true" size={22} /></span>
-              <h2>{translate(locale, "queue.empty")}</h2>
-              <p>{translate(locale, "queue.emptyDescription")}</p>
+            <div className="queue-heading__count" aria-live="polite">
+              <span>{signalsQuery.data?.count ?? 0}</span>
+              <span>{translate(locale, "queue.signalCount", { count: signalsQuery.data?.count ?? 0 })}</span>
             </div>
-          )}
-          {signals.length > 0 && (
-            <div className="signal-list">
-              {views.map((item, index) => (
-                <SignalCard
-                  key={item.signal.signal_id}
-                  item={item}
-                  index={index}
-                  locale={locale}
-                  onFocus={(focused) => { focusedIndex.current = focused; }}
-                  onOpen={() => {
-                    returnFocusSignalId.current = item.signal.signal_id;
-                    openSignal(item.signal.signal_id);
-                  }}
-                />
-              ))}
-            </div>
-          )}
-        </section>
+          </div>
 
-        <p className="queue-footer">
-          <span><ShieldCheck aria-hidden="true" size={15} /> {translate(locale, "queue.footerNote")}</span>
-          <span>{translate(locale, "queue.signalCount", { count: signals.length })}</span>
-        </p>
-      </main>
-      )}
+          {signalsQuery.data && (
+            <dl aria-label={translate(locale, "queue.metrics")} className="queue-metrics">
+              <div className="queue-metric">
+                <dt>{translate(locale, "queue.metric.total")}</dt>
+                <dd>{signalsQuery.data.count}</dd>
+              </div>
+              <div className="queue-metric queue-metric--priority">
+                <dt>{translate(locale, "queue.metric.priority")}</dt>
+                <dd>{views.filter((item) => item.topPriority).length}</dd>
+              </div>
+              <div className="queue-metric queue-metric--review">
+                <dt>{translate(locale, "queue.metric.review")}</dt>
+                <dd>{views.filter((item) => item.label === "needs_verification").length}</dd>
+              </div>
+              <div className="queue-metric queue-metric--trust">
+                <dt>{translate(locale, "queue.metric.lowTrust")}</dt>
+                <dd>{views.filter((item) => item.lowTrust).length}</dd>
+              </div>
+            </dl>
+          )}
 
-      <div aria-atomic="true" aria-live="polite" className="sr-only" role="status">
-        {politeAnnouncement}
-      </div>
-      <div aria-atomic="true" aria-live="assertive" className="sr-only" role="alert">
-        {priorityAnnouncement}
+          <p className="keyboard-hint">
+            <kbd>J</kbd> / <kbd>K</kbd> {translate(locale, "queue.keyboardNavigate")} · <kbd>Enter</kbd> {translate(locale, "queue.keyboardOpen")}
+          </p>
+
+          <section aria-label={translate(locale, "queue.title")} aria-busy={signalsQuery.isLoading}>
+            {signalsQuery.isLoading && (
+              <div className="queue-state" role="status">
+                <span className="loading-spinner" aria-hidden="true" />
+                {translate(locale, "queue.loading")}
+              </div>
+            )}
+            {signalsQuery.isError && errorNeedsAuth && demoAuthEnabled ? (
+              <DemoSignIn
+                locale={locale}
+                onAuthenticated={async () => {
+                  await Promise.all([signalsQuery.refetch(), identityQuery.refetch()]);
+                  setAuthGeneration((generation) => generation + 1);
+                }}
+              />
+            ) : signalsQuery.isError ? (
+              <div className="queue-state queue-state--error" role="alert">
+                <AlertCircle aria-hidden="true" size={20} />
+                <div>
+                  <h2>{errorNeedsAuth ? translate(locale, "queue.unauthenticated") : translate(locale, "queue.loadError")}</h2>
+                  <p>{errorNeedsAuth ? translate(locale, "queue.signIn") : translate(locale, "queue.loadError")}</p>
+                  <Button onClick={() => void signalsQuery.refetch()} type="button" variant="outline">
+                    {translate(locale, "queue.retry")}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+            {signalsQuery.isSuccess && signals.length === 0 && (
+              <div className="queue-state queue-state--empty">
+                <span className="empty-icon"><Radio aria-hidden="true" size={22} /></span>
+                <h2>{translate(locale, "queue.empty")}</h2>
+                <p>{translate(locale, "queue.emptyDescription")}</p>
+              </div>
+            )}
+            {signals.length > 0 && (
+              <div className="signal-list">
+                {views.map((item, index) => (
+                  <SignalCard
+                    key={item.signal.signal_id}
+                    item={item}
+                    index={index}
+                    locale={locale}
+                    onFocus={(focused) => { focusedIndex.current = focused; }}
+                    onOpen={() => {
+                      returnFocusSignalId.current = item.signal.signal_id;
+                      openSignal(item.signal.signal_id);
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+
+          <p className="queue-footer">
+            <span><ShieldCheck aria-hidden="true" size={15} /> {translate(locale, "queue.footerNote")}</span>
+            <span>{translate(locale, "queue.signalCount", { count: signals.length })}</span>
+          </p>
+        </main>
+        )}
+
+        <div aria-atomic="true" aria-live="polite" className="sr-only" role="status">
+          {politeAnnouncement}
+        </div>
+        <div aria-atomic="true" aria-live="assertive" className="sr-only" role="alert">
+          {priorityAnnouncement}
+        </div>
       </div>
 
     </div>

@@ -2,10 +2,16 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiRequestError } from "@kibichi/api-client";
 import { App, type ConsoleApi } from "./App";
 import type { RealtimeHandlers, SignalList } from "@kibichi/api-client";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  sessionStorage.clear();
+});
 
 const initialSignals: SignalList = {
   count: 2,
@@ -118,6 +124,47 @@ function createClient() {
 }
 
 describe("Live Queue", () => {
+  it("shows a command-center shell and queue metrics without hiding signals", async () => {
+    const { client } = createClient();
+    render(<App client={client} initialLocale="en" />);
+
+    expect(await screen.findAllByTestId("signal-card")).toHaveLength(2);
+    expect(screen.getByRole("navigation", { name: "Operations views" })).toBeInTheDocument();
+
+    const metrics = screen.getByLabelText("Queue overview");
+    expect(within(metrics).getByText("Signals in queue").nextElementSibling).toHaveTextContent("2");
+    expect(within(metrics).getByText("Priority signals").nextElementSibling).toHaveTextContent("0");
+    expect(within(metrics).getByText("Awaiting verification").nextElementSibling).toHaveTextContent("1");
+    expect(within(metrics).getByText("Low-trust reports").nextElementSibling).toHaveTextContent("1");
+  });
+
+  it("signs in with a local demo account and stores the short-lived token in the tab session", async () => {
+    vi.stubEnv("VITE_DEMO_AUTH_ENABLED", "true");
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(JSON.stringify({ access_token: "demo-token" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { client } = createClient();
+    client.getSignals = vi.fn().mockRejectedValue(new ApiRequestError("Sign in required.", 401));
+    render(<App client={client} initialLocale="en" />);
+
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Username"), "admin");
+    await user.type(screen.getByLabelText("Password"), "admin");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+    await waitFor(() => {
+      expect(sessionStorage.getItem("kibichi_console_access_token")).toBe("demo-token");
+    });
+    const request = fetchMock.mock.calls[0];
+    expect(String(request?.[0])).toContain("/api/v1/auth/demo/login");
+    expect(request?.[1]?.method).toBe("POST");
+    expect(request?.[1]?.body).toBe(JSON.stringify({ username: "admin", password: "admin" }));
+  });
+
   it("keeps low-trust reports visible and opens signal details with keyboard navigation", async () => {
     const { client } = createClient();
     render(<App client={client} initialLocale="en" />);

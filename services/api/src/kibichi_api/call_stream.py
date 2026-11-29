@@ -26,6 +26,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
+from starlette.websockets import WebSocketDisconnect
 
 from kibichi_observability import observe_first_score, record_score
 
@@ -37,11 +38,12 @@ from .scoring.combiner import GroupResult, Reason, combine
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-MAX_ENVELOPE_BYTES = 1024 * 1024
-MAX_AUDIO_CHUNK_BYTES = 512 * 1024
+MAX_ENVELOPE_BYTES = int(os.environ.get("MAX_CALL_ENVELOPE_BYTES", str(4 * 1024 * 1024)))
+MAX_AUDIO_CHUNK_BYTES = int(os.environ.get("MAX_AUDIO_CHUNK_BYTES", str(2 * 1024 * 1024)))
 TIMESTAMP_TOLERANCE_SECONDS = 30
 DEFAULT_NONCE_TTL_SECONDS = 180
 DEFAULT_SCORE_INTERVAL_SECONDS = 4
+CALL_STREAM_HEARTBEAT_SECONDS = 20
 FIRST_SEQUENCE_NUMBER = 0
 
 
@@ -147,14 +149,20 @@ def envelope_aad(envelope: CallEnvelope) -> bytes:
 def _parse_wire_message(text: str | None, data: bytes | None) -> CallEnvelope:
     if text is not None:
         if len(text.encode("utf-8")) > MAX_ENVELOPE_BYTES:
-            raise StreamProtocolError("too_large", "Envelope exceeds the 1 MiB limit.")
+            raise StreamProtocolError(
+                "too_large",
+                f"Envelope exceeds the {MAX_ENVELOPE_BYTES}-byte limit.",
+            )
         try:
             raw = json.loads(text)
         except json.JSONDecodeError as error:
             raise StreamProtocolError("invalid_json", "Envelope is not valid JSON.") from error
     elif data is not None:
         if len(data) > MAX_ENVELOPE_BYTES:
-            raise StreamProtocolError("too_large", "Envelope exceeds the 1 MiB limit.")
+            raise StreamProtocolError(
+                "too_large",
+                f"Envelope exceeds the {MAX_ENVELOPE_BYTES}-byte limit.",
+            )
         try:
             import cbor2
 
@@ -607,14 +615,17 @@ async def stream_call(
     has_observed_first_score = False
     while True:
         try:
-            timeout = None
+            timeout = CALL_STREAM_HEARTBEAT_SECONDS
             if last_score_at is not None:
                 timeout = max(0.01, interval - (time.monotonic() - last_score_at))
-            if timeout is None:
-                message = await websocket.receive()
-            else:
-                message = await asyncio.wait_for(websocket.receive(), timeout=timeout)
+            message = await asyncio.wait_for(websocket.receive(), timeout=timeout)
         except asyncio.TimeoutError:
+            if last_score_at is None:
+                try:
+                    await websocket.send_json({"type": "heartbeat"})
+                    continue
+                except WebSocketDisconnect:
+                    return
             try:
                 event = await run_in_threadpool(
                     _record_score_event,

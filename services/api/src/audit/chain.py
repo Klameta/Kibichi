@@ -1,17 +1,21 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import base64
+import binascii
 import hashlib
 import json
+import os
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import sqlalchemy as sa
+from kibichi_api.models import audit_chain_state, audit_log
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
-from kibichi_api.models import audit_chain_state, audit_log
+from .crypto_signatures import sign_envelopes, signing_key_specs, verify_envelopes
 
 GENESIS_HASH = "0" * 64
 
@@ -32,9 +36,9 @@ def canonical_json_bytes(value: Any) -> bytes:
 
 def _timestamp(value: datetime) -> str:
     if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
+        value = value.replace(tzinfo=UTC)
     else:
-        value = value.astimezone(timezone.utc)
+        value = value.astimezone(UTC)
     return value.isoformat(timespec="microseconds")
 
 
@@ -102,16 +106,20 @@ def append_audit_record(
         raise TypeError("Audit payload must be a JSON object.")
 
     _ensure_chain_state(connection)
-    state = connection.execute(
-        sa.select(
-            audit_chain_state.c.head_sequence,
-            audit_chain_state.c.head_hash,
+    state = (
+        connection.execute(
+            sa.select(
+                audit_chain_state.c.head_sequence,
+                audit_chain_state.c.head_hash,
+            )
+            .where(audit_chain_state.c.state_id == 1)
+            .with_for_update()
         )
-        .where(audit_chain_state.c.state_id == 1)
-        .with_for_update()
-    ).mappings().one()
+        .mappings()
+        .one()
+    )
     sequence = int(state["head_sequence"]) + 1
-    timestamp = created_at or datetime.now(timezone.utc)
+    timestamp = created_at or datetime.now(UTC)
     record = {
         "sequence": sequence,
         "audit_id": str(uuid.uuid4()),
@@ -123,6 +131,13 @@ def append_audit_record(
         "prev_hash": state["head_hash"],
     }
     record["payload_hash"] = audit_payload_hash(record)
+    record["signatures"] = (
+        sign_envelopes(
+            bytes.fromhex(record["payload_hash"]),
+            signing_key_specs(),
+        )
+        or None
+    )
     connection.execute(sa.insert(audit_log).values(**record))
     connection.execute(
         sa.update(audit_chain_state)
@@ -133,6 +148,29 @@ def append_audit_record(
 
 
 def verify_audit_chain(engine: Engine) -> dict[str, Any]:
+    configured_keys = os.environ.get("AUDIT_VERIFY_KEYS_JSON")
+    public_keys: dict[str, bytes] = {}
+    if configured_keys:
+        try:
+            values = json.loads(configured_keys)
+        except json.JSONDecodeError as error:
+            raise AuditChainError(
+                "AUDIT_VERIFY_KEYS_JSON is not valid JSON."
+            ) from error
+        if not isinstance(values, dict):
+            raise AuditChainError("AUDIT_VERIFY_KEYS_JSON must be an object.")
+        for kid, value in values.items():
+            encoded = value.get("public_key") if isinstance(value, dict) else value
+            if not isinstance(kid, str) or not isinstance(encoded, str):
+                raise AuditChainError(
+                    "Audit verification keys must map kids to base64 keys."
+                )
+            try:
+                public_keys[kid] = base64.b64decode(encoded, validate=True)
+            except (ValueError, binascii.Error) as error:
+                raise AuditChainError(
+                    f"Audit verification key {kid!r} is invalid."
+                ) from error
     with engine.connect() as connection:
         records = connection.execute(
             sa.select(audit_log).order_by(audit_log.c.sequence.asc())
@@ -140,31 +178,72 @@ def verify_audit_chain(engine: Engine) -> dict[str, Any]:
         expected_sequence = 1
         previous_hash = GENESIS_HASH
         count = 0
+        verified_signatures = 0
+        unverified_signatures = 0
         for record in records:
             row = dict(record)
             sequence = int(row["sequence"])
             if sequence != expected_sequence:
                 raise AuditChainError(
-                    f"Audit chain sequence break at {sequence}; expected {expected_sequence}."
+                    f"Audit chain sequence break at {sequence}; "
+                    f"expected {expected_sequence}."
                 )
             if row["prev_hash"] != previous_hash:
-                raise AuditChainError(f"Audit chain previous hash mismatch at {sequence}.")
+                raise AuditChainError(
+                    f"Audit chain previous hash mismatch at {sequence}."
+                )
             computed_hash = audit_payload_hash(row)
             if row["payload_hash"] != computed_hash:
-                raise AuditChainError(f"Audit payload hash mismatch at sequence {sequence}.")
+                raise AuditChainError(
+                    f"Audit payload hash mismatch at sequence {sequence}."
+                )
+            signatures = row.get("signatures")
+            if isinstance(signatures, list):
+                try:
+                    verified = verify_envelopes(
+                        signatures,
+                        public_keys,
+                        bytes.fromhex(computed_hash),
+                    )
+                except (TypeError, ValueError) as error:
+                    raise AuditChainError(
+                        f"Audit signature verification failed at sequence {sequence}."
+                    ) from error
+                if public_keys and verified == 0:
+                    raise AuditChainError(
+                        f"No configured audit signature matched sequence {sequence}."
+                    )
+                verified_signatures += verified
+                unverified_signatures += len(signatures) - verified
+            elif signatures is not None:
+                raise AuditChainError(
+                    f"Malformed audit signatures at sequence {sequence}."
+                )
             previous_hash = row["payload_hash"]
             expected_sequence += 1
             count += 1
 
-        state = connection.execute(
-            sa.select(
-                audit_chain_state.c.head_sequence,
-                audit_chain_state.c.head_hash,
-            ).where(audit_chain_state.c.state_id == 1)
-        ).mappings().one_or_none()
+        state = (
+            connection.execute(
+                sa.select(
+                    audit_chain_state.c.head_sequence,
+                    audit_chain_state.c.head_hash,
+                ).where(audit_chain_state.c.state_id == 1)
+            )
+            .mappings()
+            .one_or_none()
+        )
         head_sequence = count if state is None else int(state["head_sequence"])
         head_hash = GENESIS_HASH if state is None else state["head_hash"]
         if head_sequence != count or head_hash != previous_hash:
-            raise AuditChainError("Audit chain head does not match the final log entry.")
+            raise AuditChainError(
+                "Audit chain head does not match the final log entry."
+            )
 
-    return {"valid": True, "entries": count, "head_hash": previous_hash}
+    return {
+        "valid": True,
+        "entries": count,
+        "head_hash": previous_hash,
+        "signatures_verified": verified_signatures,
+        "signatures_unverified": unverified_signatures,
+    }

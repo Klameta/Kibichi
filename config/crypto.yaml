@@ -1,0 +1,41 @@
+version: 1
+features:
+  hybrid_kem: false
+  hybrid_signatures: false
+  rsa_compatibility: false
+purposes:
+  transport_payloads:
+    envelope_alg: HPKE-X25519-HKDF-SHA256-CHACHA20POLY1305
+    kem: DHKEM-X25519-HKDF-SHA256
+    aead: CHACHA20-POLY1305
+    accepted_legacy:
+      - DHKEM-X25519-HKDF-SHA256
+    sunset_date: "2027-12-31" # TODO(confirm): approve the operational sunset date.
+  data_at_rest:
+    envelope_alg: AES-256-GCM-ENVELOPE
+    active_kid: master-current
+    aead: AES-256-GCM
+    key_wrap: AES-256-GCM-KEY-WRAP
+    accepted_legacy:
+      - AES-256-GCM-ENVELOPE-v1
+    sunset_date: "2027-12-31" # TODO(confirm): approve the operational sunset date.
+  signatures:
+    active:
+      - ED25519
+    accepted_legacy:
+      - ED25519
+    sunset_date: "2027-12-31" # TODO(confirm): approve the operational sunset date.
+  hashing:
+    active: SHA-256
+    accepted_legacy:
+      - SHA-256
+    sunset_date: "2027-12-31" # TODO(confirm): approve the operational sunset date.
+  credentials:
+    passwords: ARGON2ID
+    api_secrets: ARGON2ID
+    note: "Apply only to stored verifiers; high-entropy in-memory bearer tokens are not password hashes."
+limits:
+  http_body_bytes: 1048576
+  websocket_message_bytes: 4194304
+  audio_chunk_bytes: 2097152
+  redis_message_bytes: 4194304

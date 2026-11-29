@@ -10,7 +10,7 @@ async function expectNoSeriousAxeViolations(page: Page) {
 }
 
 test("axe reports no critical or serious violations on every mobile screen", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/m/");
   await expect(page.getByRole("heading", { name: "Get help nearby" })).toBeVisible();
   await expectNoSeriousAxeViolations(page);
 
@@ -42,7 +42,7 @@ test("axe reports no critical or serious violations on every mobile screen", asy
 
 test("200% zoom reflows the mobile web app without horizontal scrolling", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
-  await page.goto("/");
+  await page.goto("/m/");
   const hasHorizontalOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
   );

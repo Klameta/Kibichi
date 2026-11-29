@@ -3,21 +3,21 @@ import json
 import time
 import uuid
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import fakeredis
-from fastapi.testclient import TestClient
+import kibichi_api.call_stream as call_stream
 import numpy as np
 import pytest
 import soundfile as sf
 import sqlalchemy as sa
-from sqlalchemy.engine import URL
-from redis.exceptions import RedisError
-
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from fastapi.testclient import TestClient
 from kibichi_api.call_stream import CallEnvelope, derive_call_key, envelope_aad
 from kibichi_api.main import app
 from kibichi_api.models import devices, metadata, score_events
 from kibichi_api.reports import get_engine, get_redis_client
+from redis.exceptions import RedisError
+from sqlalchemy.engine import URL
 
 KEY = bytes(range(32))
 KID = "simulator-kid"
@@ -132,6 +132,14 @@ def _send(websocket, call_id, seq, plaintext, **kwargs):
     websocket.send_bytes(message) if binary else websocket.send_text(message)
 
 
+def test_call_stream_sends_heartbeat_before_first_message(call_client, monkeypatch):
+    client, _, _ = call_client
+    monkeypatch.setattr(call_stream, "CALL_STREAM_HEARTBEAT_SECONDS", 0.01)
+
+    with client.websocket_connect(f"/v1/calls/{uuid.uuid4()}/stream") as websocket:
+        assert websocket.receive_json() == {"type": "heartbeat"}
+
+
 def _score_count(engine):
     with engine.connect() as connection:
         return connection.scalar(sa.select(sa.func.count()).select_from(score_events))
@@ -165,6 +173,16 @@ def test_metadata_scores_within_three_seconds_and_audio_is_queued_unscored(call_
     assert len(queued) == 1
     assert queued[0][1]["signal_id"] == call_id
     assert _score_count(engine) == 1
+
+
+def test_websocket_accepts_post_quantum_sized_ciphertext_envelopes(call_client):
+    client, _, _ = call_client
+    call_id = str(uuid.uuid4())
+
+    with client.websocket_connect(f"/v1/calls/{call_id}/stream") as websocket:
+        _send(websocket, call_id, 0, b"x" * 4096)
+        response = websocket.receive_json()
+        assert response["code"] == "invalid_payload"
 
 
 def test_out_of_order_sequence_is_rejected_and_audio_is_not_queued(call_client):

@@ -1,19 +1,69 @@
 {
 	admin off
+	auto_https disable_redirects
 }
 
-(app_routes) {
+@@SITE_SCHEME@@{$DOMAIN}:{$PUBLIC_PORT} {
 	encode zstd gzip
 
-	handle /healthz {
+	request_body {
+		max_size 2MB
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=(self)"
+		Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; connect-src 'self' @@WS_ORIGIN@@"
+		@@HTTPS_HEADERS@@
+	}
+
+	@@TLS_DIRECTIVE@@
+
+	@api_metrics path /api/metrics
+	handle @api_metrics {
+		respond 404
+	}
+
+	@api path /api/*
+	handle @api {
+		uri strip_prefix /api
 		reverse_proxy api:8000
 	}
 
-	handle /v1/* {
+	handle_path /ws/* {
+		reverse_proxy api:8000 {
+			flush_interval -1
+			stream_timeout 24h
+		}
+	}
+
+	@health path /healthz
+	handle @health {
 		reverse_proxy api:8000
 	}
 
-	handle_path /api/* {
+	@@GRAFANA_ROUTE@@
+
+	@mobile_root path /m
+	handle @mobile_root {
+		redir /m/ 308
+	}
+
+	@mobile path /m/*
+	handle @mobile {
+		root * /srv
+		try_files {path} /m/index.html
+		file_server
+	}
+
+	handle_path /tiles/* {
+		root * /tiles
+		file_server
+	}
+
+	@media path /media/*
+	handle @media {
 		reverse_proxy api:8000
 	}
 
@@ -22,20 +72,4 @@
 		try_files {path} /index.html
 		file_server
 	}
-}
-
-{$DOMAIN} {
-	import app_routes
-
-	header {
-		Strict-Transport-Security "max-age=31536000"
-	}
-
-	tls {
-		issuer {$CADDY_TLS_ISSUER:acme}
-	}
-}
-
-:8080 {
-	redir https://{$DOMAIN}{uri} permanent
 }

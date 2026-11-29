@@ -39,10 +39,14 @@ resource "oci_core_instance" "app" {
   metadata = {
     ssh_authorized_keys = file(pathexpand(var.ssh_public_key_path))
     user_data = base64encode(templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {
-      repo_url    = var.app_repo_url
-      repo_branch = var.app_repo_branch
-      admin_user  = "ubuntu"
-      domain      = var.domain
+      repo_url            = var.app_repo_url
+      repo_branch         = var.app_repo_branch
+      admin_user          = "ubuntu"
+      domain              = var.domain
+      public_port         = var.public_port
+      ssh_via_tunnel_only = var.ssh_via_tunnel_only
+      app_via_tunnel_only = var.app_via_tunnel_only
+      allowed_ssh_cidr    = var.allowed_ssh_cidr
     }))
   }
 

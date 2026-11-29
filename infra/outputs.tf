@@ -10,7 +10,9 @@ output "deployment_configuration" {
     boot_volume_gb            = var.boot_volume_gb
     allowed_ssh_cidr          = var.allowed_ssh_cidr
     app_repo_branch           = var.app_repo_branch
-    expose_demo_port          = var.expose_demo_port
+    public_port               = var.public_port
+    ssh_via_tunnel_only       = var.ssh_via_tunnel_only
+    app_via_tunnel_only       = var.app_via_tunnel_only
     name_prefix               = var.name_prefix
     domain                    = var.domain
   }
@@ -31,8 +33,17 @@ output "public_ip" {
 }
 
 output "app_url" {
-  description = "HTTPS URL for the application endpoint on the instance."
-  value       = "https://${local.app_hostname}"
+  description = "Application URL, including its configured single public listener port."
+  value = var.app_via_tunnel_only ? (
+    "${var.public_port == 443 ? "https" : "http"}://${local.app_hostname}:8443"
+    ) : (
+    var.public_port == 443 ? "https://${local.app_hostname}:443" : "http://${local.app_hostname}:${var.public_port}"
+  )
+}
+
+output "public_port" {
+  description = "Configured public application listener port."
+  value       = var.public_port
 }
 
 output "app_hostname" {

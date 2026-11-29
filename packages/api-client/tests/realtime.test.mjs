@@ -77,3 +77,35 @@ test("resync fetches current signals, stores the cursor, and reconnects", async 
     subscription.close();
   }
 });
+
+test("expired realtime authentication stops reconnecting until the client is restarted", async () => {
+  const sockets = [];
+  const statuses = [];
+  const client = new KibichiApiClient({
+    getAccessToken: () => "expired-token",
+    storage: null,
+    reconnectDelayMs: 0,
+    maxReconnectDelayMs: 0,
+    webSocketFactory: () => {
+      const socket = new FakeWebSocket();
+      sockets.push(socket);
+      return socket;
+    },
+  });
+  const subscription = client.subscribeRealtime({
+    onEvent: () => {},
+    onResync: async () => {},
+    onStatus: (status) => statuses.push(status),
+  });
+
+  try {
+    await waitFor(() => sockets.length === 1);
+    sockets[0].onopen();
+    sockets[0].receive({ type: "error", code: "unauthorized" });
+    await waitFor(() => statuses.includes("unauthenticated"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(sockets.length, 1);
+  } finally {
+    subscription.close();
+  }
+});

@@ -1,6 +1,8 @@
 import base64
 import binascii
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import json
 from functools import lru_cache
 import os
@@ -10,7 +12,7 @@ import uuid
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from redis import Redis
@@ -20,9 +22,12 @@ from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from kibichi_crypto import ED25519, verify as verify_signature_envelope
+
 from .models import devices, report_idempotency, signals
 
-MAX_REPORT_BODY_BYTES = 64 * 1024
+MAX_REPORT_BODY_BYTES = int(os.environ.get("MAX_REPORT_BODY_BYTES", str(1024 * 1024)))
+MAX_SIGNATURE_HEADER_BYTES = int(os.environ.get("MAX_SIGNATURE_HEADER_BYTES", "16384"))
 TIMESTAMP_TOLERANCE_SECONDS = 30
 NONCE_TTL_SECONDS = 120
 RATE_LIMIT_WINDOW_SECONDS = 60
@@ -83,41 +88,123 @@ def canonical_report_bytes(report: ReportSubmission) -> bytes:
     return serialized.encode("utf-8")
 
 
-def _signature_is_valid(connection, report: ReportSubmission, signature: str | None) -> bool:
+def _signature_is_valid(
+    connection, report: ReportSubmission, signature: str | None
+) -> bool:
     if not signature:
         return False
     device = connection.execute(
-        sa.select(devices.c.public_key, devices.c.active).where(
-            devices.c.device_id == report.device_id
-        )
+        sa.select(
+            devices.c.public_key,
+            devices.c.public_key_alg,
+            devices.c.public_key_kid,
+            devices.c.previous_public_key,
+            devices.c.previous_public_key_alg,
+            devices.c.previous_public_key_kid,
+            devices.c.active,
+        ).where(devices.c.device_id == report.device_id)
     ).first()
     if device is None or not device.active:
         return False
-    try:
-        signature_bytes = base64.b64decode(signature, validate=True)
-        Ed25519PublicKey.from_public_bytes(device.public_key).verify(
-            signature_bytes,
-            canonical_report_bytes(report),
+    if len(signature.encode("ascii", errors="ignore")) > MAX_SIGNATURE_HEADER_BYTES:
+        return False
+    candidates = {
+        device.public_key_kid: (device.public_key, device.public_key_alg),
+    }
+    if device.previous_public_key is not None:
+        candidates[device.previous_public_key_kid] = (
+            device.previous_public_key,
+            device.previous_public_key_alg,
         )
-    except (InvalidSignature, ValueError, binascii.Error):
+    try:
+        encoded = base64.urlsafe_b64decode(signature + "=" * (-len(signature) % 4))
+        try:
+            versioned_envelope = json.loads(encoded)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            versioned_envelope = None
+        if isinstance(versioned_envelope, dict):
+            envelopes = versioned_envelope.get("signatures")
+            if isinstance(envelopes, list):
+                if not envelopes:
+                    return False
+                matched = False
+                for envelope in envelopes:
+                    if not isinstance(envelope, dict):
+                        return False
+                    key_id = envelope.get("kid")
+                    candidate = candidates.get(key_id)
+                    if candidate is None:
+                        return False
+                    public_key, public_key_alg = candidate
+                    if envelope.get("alg") != public_key_alg:
+                        return False
+                    if not verify_signature_envelope(
+                        envelope,
+                        {key_id: public_key},
+                        canonical_report_bytes(report),
+                    ):
+                        return False
+                    matched = True
+                return matched
+            key_id = versioned_envelope.get("kid")
+            candidate = candidates.get(key_id)
+            if (
+                versioned_envelope.get("v") != 2
+                or candidate is None
+                or versioned_envelope.get("alg") != candidate[1]
+            ):
+                return False
+            return verify_signature_envelope(
+                versioned_envelope,
+                {key_id: candidate[0]},
+                canonical_report_bytes(report),
+            )
+        ed25519_keys = [
+            public_key
+            for public_key, algorithm in candidates.values()
+            if algorithm == ED25519
+        ]
+        if not ed25519_keys:
+            return False
+        signature_bytes = base64.b64decode(signature, validate=True)
+        for public_key in ed25519_keys:
+            try:
+                Ed25519PublicKey.from_public_bytes(public_key).verify(
+                    signature_bytes,
+                    canonical_report_bytes(report),
+                )
+                return True
+            except InvalidSignature:
+                continue
+        return False
+    except (InvalidSignature, ValueError, binascii.Error, TypeError):
         return False
     return True
 
 
 def _reserve_idempotency_key(connection, key: str) -> bool:
-    values = {"idempotency_key": key, "signal_id": None, "response": None, "event": None}
+    values = {
+        "idempotency_key": key,
+        "signal_id": None,
+        "response": None,
+        "event": None,
+    }
     dialect = connection.dialect.name
     if dialect == "postgresql":
         statement = (
             postgresql.insert(report_idempotency)
             .values(**values)
-            .on_conflict_do_nothing(index_elements=[report_idempotency.c.idempotency_key])
+            .on_conflict_do_nothing(
+                index_elements=[report_idempotency.c.idempotency_key]
+            )
         )
     elif dialect == "sqlite":
         statement = (
             sqlite.insert(report_idempotency)
             .values(**values)
-            .on_conflict_do_nothing(index_elements=[report_idempotency.c.idempotency_key])
+            .on_conflict_do_nothing(
+                index_elements=[report_idempotency.c.idempotency_key]
+            )
         )
     else:
         exists = connection.execute(
@@ -134,6 +221,30 @@ def _reserve_idempotency_key(connection, key: str) -> bool:
 def _apply_rate_limit_flag(redis_client: Redis, device_id: str, now: int) -> bool:
     bucket = now // RATE_LIMIT_WINDOW_SECONDS
     key = f"reports:rate:{device_id}:{bucket}"
+    count = redis_client.incr(key)
+    if count == 1:
+        redis_client.expire(key, RATE_LIMIT_WINDOW_SECONDS + 1)
+    return count > RATE_LIMIT_MAX_REQUESTS
+
+
+def _apply_ip_rate_limit_flag(
+    redis_client: Redis,
+    client_ip: str,
+    now: int,
+) -> bool:
+    secret = (
+        os.environ.get("BEHAVIOUR_HASH_SECRET")
+        or os.environ.get("CONSOLE_TOKEN_SECRET")
+        or os.environ.get("REDIS_URL")
+        or "kibichi-ip-rate-limit"
+    )
+    pseudonym = hmac.new(
+        secret.encode("utf-8"),
+        client_ip.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    bucket = now // RATE_LIMIT_WINDOW_SECONDS
+    key = f"reports:ip-rate:{pseudonym}:{bucket}"
     count = redis_client.incr(key)
     if count == 1:
         redis_client.expire(key, RATE_LIMIT_WINDOW_SECONDS + 1)
@@ -165,10 +276,17 @@ class ReportBodyLimitMiddleware:
             if message["type"] == "http.disconnect":
                 return
             chunk = message.get("body", b"")
-            if len(body) + len(chunk) > MAX_REPORT_BODY_BYTES:
+            max_body_bytes = int(
+                os.environ.get("MAX_REPORT_BODY_BYTES", str(MAX_REPORT_BODY_BYTES))
+            )
+            if len(body) + len(chunk) > max_body_bytes:
                 response = JSONResponse(
                     status_code=413,
-                    content={"detail": "Report payload exceeds the 65536-byte limit."},
+                    content={
+                        "detail": (
+                            f"Report payload exceeds the {max_body_bytes}-byte limit."
+                        )
+                    },
                 )
                 await response(scope, receive, send)
                 return
@@ -201,6 +319,7 @@ class ReportBodyLimitMiddleware:
 )
 def create_report(
     report: ReportSubmission,
+    request: Request,
     idempotency_key: Annotated[
         str,
         Header(alias="Idempotency-Key", min_length=1, max_length=255),
@@ -235,7 +354,9 @@ def create_report(
                     nx=True,
                     ex=NONCE_TTL_SECONDS,
                 ):
-                    raise HTTPException(status_code=409, detail="Nonce replay detected.")
+                    raise HTTPException(
+                        status_code=409, detail="Nonce replay detected."
+                    )
 
                 flags = []
                 scoring_evidence = []
@@ -249,7 +370,18 @@ def create_report(
                             "strength": "strong",
                         }
                     )
-                if _apply_rate_limit_flag(redis_client, report.device_id, now):
+                device_rate_limited = _apply_rate_limit_flag(
+                    redis_client,
+                    report.device_id,
+                    now,
+                )
+                client_ip = request.client.host if request.client else "unknown"
+                ip_rate_limited = _apply_ip_rate_limit_flag(
+                    redis_client,
+                    client_ip,
+                    now,
+                )
+                if device_rate_limited or ip_rate_limited:
                     flags.append("rate_limited")
 
                 payload = report.model_dump(mode="json")

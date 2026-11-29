@@ -1,25 +1,35 @@
 services:
   caddy:
     image: caddy:2-alpine
+    entrypoint: ["/bin/sh", "/usr/local/bin/caddy-entrypoint.sh"]
     environment:
       DOMAIN: ${DOMAIN:-localhost}
-      CADDY_TLS_ISSUER: ${CADDY_TLS_ISSUER:-internal}
+      PUBLIC_PORT: ${PUBLIC_PORT:-8080}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      CADDY_TLS_MODE: ${CADDY_TLS_MODE:-off}
+      GRAFANA_ENABLED: ${GRAFANA_ENABLED:-false}
+      GRAFANA_PROXY_USER: ${GRAFANA_PROXY_USER:-admin}
+      GRAFANA_PROXY_PASSWORD: ${GRAFANA_PROXY_PASSWORD:-change-me-proxy-local-only}
+      DEMO_AUTH_ENABLED: ${DEMO_AUTH_ENABLED:-false}
+      PUBLIC_BIND_ADDRESS: ${PUBLIC_BIND_ADDRESS:-127.0.0.1}
     ports:
-      - "${CADDY_HTTP_PORT:-80}:80"
-      - "${CADDY_HTTPS_PORT:-443}:443"
-      - "${CADDY_ALT_PORT:-8080}:8080"
+      - "${PUBLIC_BIND_ADDRESS:-127.0.0.1}:${PUBLIC_PORT:-8080}:${PUBLIC_PORT:-8080}"
     volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile.template:ro
+      - ./deploy/caddy-entrypoint.sh:/usr/local/bin/caddy-entrypoint.sh:ro
       - caddy_data:/data
       - caddy_config:/config
       - console_dist:/srv:ro
+      - ./tiles:/tiles:ro
     depends_on:
       api:
         condition: service_healthy
       console:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://api:8000/healthz"]
+      test:
+        - CMD-SHELL
+        - "if [ \"$${CADDY_TLS_MODE}\" = off ]; then wget -q -O /dev/null \"http://127.0.0.1:$${PUBLIC_PORT}/healthz\"; else wget --no-check-certificate -q -O /dev/null \"https://127.0.0.1:$${PUBLIC_PORT}/healthz\"; fi"
       interval: 15s
       timeout: 5s
       retries: 5
@@ -28,8 +38,9 @@ services:
     cpus: "0.50" # Caps proxy CPU use at half a core while serving static content and API traffic.
     restart: unless-stopped
     networks:
-      - edge
-      - internal
+      edge: {}
+      internal:
+        ipv4_address: ${CADDY_INTERNAL_IP:-172.30.0.254}
 
   api:
     image: ${API_IMAGE:-kibichi-api:local}
@@ -47,8 +58,19 @@ services:
       CALL_STREAM_KEYS_JSON: ${CALL_STREAM_KEYS_JSON:-}
       CALL_STREAM_NONCE_TTL_SECONDS: ${CALL_STREAM_NONCE_TTL_SECONDS:-180}
       CALL_SCORE_INTERVAL_SECONDS: ${CALL_SCORE_INTERVAL_SECONDS:-4}
+      KIBICHI_CRYPTO_CONFIG: ${KIBICHI_CRYPTO_CONFIG:-/app/config/crypto.yaml}
+      MAX_REPORT_BODY_BYTES: ${MAX_REPORT_BODY_BYTES:-1048576}
+      MAX_CALL_ENVELOPE_BYTES: ${MAX_CALL_ENVELOPE_BYTES:-4194304}
+      MAX_AUDIO_CHUNK_BYTES: ${MAX_AUDIO_CHUNK_BYTES:-2097152}
+      MAX_REDIS_MESSAGE_BYTES: ${MAX_REDIS_MESSAGE_BYTES:-4194304}
+      MAX_SIGNATURE_HEADER_BYTES: ${MAX_SIGNATURE_HEADER_BYTES:-16384}
+      ROOT_PATH: /api
+      FORWARDED_ALLOW_IPS: ${CADDY_INTERNAL_IP:-172.30.0.254}
       CONSOLE_TOKEN_SECRET: ${CONSOLE_TOKEN_SECRET:-}
       AUDIT_SIGNING_KEY: ${AUDIT_SIGNING_KEY:-}
+      DEMO_AUTH_ENABLED: ${DEMO_AUTH_ENABLED:-false}
+      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-}
+      DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4318}
       SCORE_PSI_BASELINE_JSON: ${SCORE_PSI_BASELINE_JSON:-}
       COST_SERVER_EUR_PER_VCPU_HOUR: ${COST_SERVER_EUR_PER_VCPU_HOUR:-}
@@ -208,7 +230,7 @@ services:
       - internal
 
   minio:
-    image: minio/minio:RELEASE.2025-02-07T23-21-09Z
+    image: ${MINIO_IMAGE:-cgr.dev/chainguard/minio:latest}
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-kibichi}
@@ -233,7 +255,11 @@ services:
       context: .
       dockerfile: apps/console/Dockerfile
       args:
-        VITE_PMTILES_URL: ${VITE_PMTILES_URL:-/maps/sofia.pmtiles}
+        VITE_PMTILES_URL: ${VITE_PMTILES_URL:-/tiles/sofia.pmtiles}
+        VITE_BASE_PATH: ${VITE_BASE_PATH:-./}
+        VITE_API_BASE_URL: /api/
+        VITE_DEMO_AUTH_ENABLED: ${DEMO_AUTH_ENABLED:-false}
+        PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
     volumes:
       - console_dist:/public
     mem_limit: 512m # Gives the one-shot frontend builder 512 MiB during asset preparation.
@@ -244,6 +270,9 @@ services:
 
   init:
     image: ${API_IMAGE:-kibichi-api:local}
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
     command:
       - /bin/sh
       - -c
@@ -261,6 +290,9 @@ services:
 
   audit-verifier:
     image: ${API_IMAGE:-kibichi-api:local}
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
     command: ["python", "-m", "audit", "verify-chain", "--schedule"]
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-kibichi}:${POSTGRES_PASSWORD:-change-me-local-only}@postgres:5432/${POSTGRES_DB:-kibichi}
@@ -321,9 +353,6 @@ services:
   prometheus:
     image: prom/prometheus:v3.2.1
     profiles: ["monitoring"]
-    # Bind only to VM loopback; access remotely through scripts/tunnel.bash.
-    ports:
-      - "127.0.0.1:9090:9090"
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -348,14 +377,14 @@ services:
   grafana:
     image: grafana/grafana:11.5.2
     profiles: ["monitoring"]
-    # Bind only to VM loopback; access remotely through scripts/tunnel.bash.
-    ports:
-      - "127.0.0.1:3000:3000"
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me-grafana-local-only}
-      GF_SERVER_ROOT_URL: "http://localhost:3000/"
-      GF_SERVER_SERVE_FROM_SUB_PATH: "false"
+      GF_SERVER_ROOT_URL: ${GF_SERVER_ROOT_URL:-http://localhost:8080/grafana/}
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_SECURITY_COOKIE_HTTPONLY: "true"
+      GF_SECURITY_COOKIE_SAMESITE: "lax"
     volumes:
       - grafana_data:/var/lib/grafana
       - ./monitoring/grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
@@ -410,7 +439,8 @@ services:
       loki:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:12345/-/ready"]
+      # Alloy's minimal image has no HTTP client; check that its PID 1 process is alive.
+      test: ["CMD-SHELL", "kill -0 1"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -425,6 +455,9 @@ networks:
   edge:
   internal:
     internal: true
+    ipam:
+      config:
+        - subnet: ${INTERNAL_SUBNET:-172.30.0.0/24}
 
 volumes:
   caddy_data:

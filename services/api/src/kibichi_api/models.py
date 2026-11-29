@@ -10,19 +10,42 @@ accounts = sa.Table(
     "accounts",
     metadata,
     sa.Column("account_id", sa.String(128), primary_key=True),
-    sa.Column("registration_level", sa.String(32), nullable=False, server_default="anonymous"),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column(
+        "registration_level", sa.String(32), nullable=False, server_default="anonymous"
+    ),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
 )
 
 devices = sa.Table(
     "api_devices",
     metadata,
     sa.Column("device_id", sa.String(128), primary_key=True),
-    sa.Column("public_key", sa.LargeBinary(32), nullable=False),
+    sa.Column("public_key", sa.LargeBinary, nullable=False),
+    sa.Column(
+        "public_key_alg", sa.String(64), nullable=False, server_default="ED25519"
+    ),
+    sa.Column(
+        "public_key_kid", sa.String(112), nullable=False, server_default="legacy-device"
+    ),
+    sa.Column("previous_public_key", sa.LargeBinary),
+    sa.Column("previous_public_key_alg", sa.String(64)),
+    sa.Column("previous_public_key_kid", sa.String(112)),
     sa.Column("active", sa.Boolean, nullable=False, server_default=sa.true()),
     sa.Column("account_id", sa.String(128), sa.ForeignKey("accounts.account_id")),
-    sa.Column("attestation_status", sa.String(32), nullable=False, server_default="unknown"),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column(
+        "attestation_status", sa.String(32), nullable=False, server_default="unknown"
+    ),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
 )
 
 signals = sa.Table(
@@ -36,7 +59,12 @@ signals = sa.Table(
     ),
     sa.Column("nonce", sa.String(128), nullable=False),
     sa.Column("observed_at", sa.DateTime(timezone=True), nullable=False),
-    sa.Column("received_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column(
+        "received_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
     sa.Column("payload", json_type, nullable=False),
     sa.Column("flags", json_type, nullable=False),
     sa.Column("scoring_evidence", json_type, nullable=False),
@@ -52,7 +80,12 @@ decisions = sa.Table(
     sa.Column("account_id", sa.String(128), sa.ForeignKey("accounts.account_id")),
     sa.Column("device_id", sa.String(128), sa.ForeignKey("api_devices.device_id")),
     sa.Column("outcome", sa.String(32), nullable=False),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
 )
 sa.Index("ix_decisions_account_created", decisions.c.account_id, decisions.c.created_at)
 sa.Index("ix_decisions_device_created", decisions.c.device_id, decisions.c.created_at)
@@ -69,7 +102,12 @@ report_idempotency = sa.Table(
     ),
     sa.Column("response", json_type, nullable=True),
     sa.Column("event", json_type, nullable=True),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
 )
 
 config_versions = sa.Table(
@@ -79,7 +117,12 @@ config_versions = sa.Table(
     sa.Column("version", sa.String(80), primary_key=True),
     sa.Column("checksum", sa.String(64), nullable=False),
     sa.Column("configuration", json_type, nullable=False),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
     sa.Column("status", sa.String(32), nullable=False, server_default="active"),
     sa.Column("submitted_by", sa.String(128)),
     sa.Column("approved_by", sa.String(128)),
@@ -112,7 +155,12 @@ place_profiles = sa.Table(
     sa.Column("population_samples", sa.Integer, nullable=False, server_default="0"),
     sa.Column("osm_feature_count", sa.Integer, nullable=False, server_default="0"),
     sa.Column("osm_covered", sa.Boolean, nullable=False, server_default=sa.true()),
-    sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column(
+        "updated_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
 )
 
 calls = sa.Table(
@@ -129,8 +177,18 @@ calls = sa.Table(
     sa.Column("last_seq", sa.BigInteger, nullable=False, server_default="-1"),
     sa.Column("audio_chunk_count", sa.Integer, nullable=False, server_default="0"),
     sa.Column("status", sa.String(32), nullable=False, server_default="open"),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-    sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
+    sa.Column(
+        "updated_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
 )
 sa.Index("ix_calls_device_created", calls.c.device_id, calls.c.created_at)
 
@@ -146,11 +204,20 @@ score_events = sa.Table(
     sa.Column("missing_groups", json_type, nullable=False),
     sa.Column("config_version", sa.String(80)),
     sa.Column("model_version", sa.String(80)),
-    sa.Column("feature_values", json_type, nullable=False, server_default=sa.text("'{}'")),
+    sa.Column(
+        "feature_values", json_type, nullable=False, server_default=sa.text("'{}'")
+    ),
     sa.Column("input_snapshot", json_type, nullable=False),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
 )
-sa.Index("ix_score_events_call_created", score_events.c.call_id, score_events.c.created_at)
+sa.Index(
+    "ix_score_events_call_created", score_events.c.call_id, score_events.c.created_at
+)
 
 model_versions = sa.Table(
     "model_versions",
@@ -159,7 +226,12 @@ model_versions = sa.Table(
     sa.Column("version", sa.String(80), primary_key=True),
     sa.Column("checksum", sa.String(64), nullable=False),
     sa.Column("details", json_type, nullable=False, server_default=sa.text("'{}'")),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
 )
 
 audit_chain_state = sa.Table(
@@ -168,6 +240,21 @@ audit_chain_state = sa.Table(
     sa.Column("state_id", sa.Integer, primary_key=True),
     sa.Column("head_sequence", sa.BigInteger, nullable=False, server_default="0"),
     sa.Column("head_hash", sa.String(64), nullable=False),
+)
+
+crypto_rewrap_state = sa.Table(
+    "crypto_rewrap_state",
+    metadata,
+    sa.Column("job_id", sa.String(80), primary_key=True),
+    sa.Column("phase", sa.String(32), nullable=False, server_default="signals"),
+    sa.Column("last_record_id", sa.String(36)),
+    sa.Column("completed", sa.Boolean, nullable=False, server_default=sa.false()),
+    sa.Column(
+        "updated_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
 )
 
 audit_log = sa.Table(
@@ -182,6 +269,7 @@ audit_log = sa.Table(
     sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
     sa.Column("prev_hash", sa.String(64), nullable=False),
     sa.Column("payload_hash", sa.String(64), nullable=False),
+    sa.Column("signatures", json_type),
 )
 sa.Index("ix_audit_log_signal_sequence", audit_log.c.signal_id, audit_log.c.sequence)
 
@@ -198,4 +286,6 @@ transcripts = sa.Table(
     sa.Column("payload", json_type, nullable=False),
     sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
 )
-sa.Index("ix_transcripts_signal_created", transcripts.c.signal_id, transcripts.c.created_at)
+sa.Index(
+    "ix_transcripts_signal_created", transcripts.c.signal_id, transcripts.c.created_at
+)

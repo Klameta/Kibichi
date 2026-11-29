@@ -2,26 +2,24 @@ from __future__ import annotations
 
 import base64
 import binascii
-from datetime import datetime, timezone
 import hashlib
 import hmac
 import io
 import json
 import os
-from pathlib import Path
 import uuid
 import zipfile
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
+import sqlalchemy as sa
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
-import sqlalchemy as sa
-from sqlalchemy.engine import Engine
-
 from kibichi_api.models import (
     config_versions,
     decisions,
@@ -31,8 +29,10 @@ from kibichi_api.models import (
     transcripts,
 )
 from kibichi_api.realtime import EVENT_STREAM
+from sqlalchemy.engine import Engine
 
 from .chain import canonical_json_bytes
+from .crypto_signatures import sign_envelopes, signing_key_specs, verify_envelopes
 
 PACK_FILES = (
     "signal.json",
@@ -56,9 +56,9 @@ class AuditPackError(ValueError):
 def _jsonable(value: Any) -> Any:
     if isinstance(value, datetime):
         if value.tzinfo is None:
-            value = value.replace(tzinfo=timezone.utc)
+            value = value.replace(tzinfo=UTC)
         else:
-            value = value.astimezone(timezone.utc)
+            value = value.astimezone(UTC)
         return value.isoformat(timespec="microseconds")
     if isinstance(value, uuid.UUID):
         return str(value)
@@ -86,7 +86,9 @@ def load_signing_key(value: str | None = None) -> Ed25519PrivateKey:
                 password=None,
             )
         except (ValueError, TypeError) as error:
-            raise AuditPackError("AUDIT_SIGNING_KEY is not a valid PEM private key.") from error
+            raise AuditPackError(
+                "AUDIT_SIGNING_KEY is not a valid PEM private key."
+            ) from error
         if not isinstance(key, Ed25519PrivateKey):
             raise AuditPackError("AUDIT_SIGNING_KEY must be an Ed25519 private key.")
         return key
@@ -105,7 +107,9 @@ def _mapping_rows(result) -> list[dict[str, Any]]:
     return [_jsonable(dict(row)) for row in result.mappings()]
 
 
-def _transcript_for_signal(redis_client, signal_id: str, database_rows=None) -> dict[str, Any]:
+def _transcript_for_signal(
+    redis_client, signal_id: str, database_rows=None
+) -> dict[str, Any]:
     partials = []
     if database_rows:
         partials = [_jsonable(row["payload"]) for row in database_rows]
@@ -148,9 +152,13 @@ def create_audit_pack(
         raise AuditPackError("signal_id must be a UUID.") from error
 
     with engine.connect() as connection:
-        signal_row = connection.execute(
-            sa.select(signals).where(signals.c.signal_id == normalized_signal_id)
-        ).mappings().one_or_none()
+        signal_row = (
+            connection.execute(
+                sa.select(signals).where(signals.c.signal_id == normalized_signal_id)
+            )
+            .mappings()
+            .one_or_none()
+        )
         if signal_row is None:
             raise LookupError(f"Signal {normalized_signal_id} was not found.")
         signal_data = _jsonable(
@@ -171,15 +179,21 @@ def create_audit_pack(
             connection.execute(
                 sa.select(score_events)
                 .where(score_events.c.call_id == normalized_signal_id)
-                .order_by(score_events.c.created_at.asc(), score_events.c.score_event_id.asc())
+                .order_by(
+                    score_events.c.created_at.asc(), score_events.c.score_event_id.asc()
+                )
             )
         )
-        decision_row = connection.execute(
-            sa.select(decisions)
-            .where(decisions.c.signal_id == normalized_signal_id)
-            .order_by(decisions.c.created_at.desc(), decisions.c.decision_id.desc())
-            .limit(1)
-        ).mappings().one_or_none()
+        decision_row = (
+            connection.execute(
+                sa.select(decisions)
+                .where(decisions.c.signal_id == normalized_signal_id)
+                .order_by(decisions.c.created_at.desc(), decisions.c.decision_id.desc())
+                .limit(1)
+            )
+            .mappings()
+            .one_or_none()
+        )
         decision_data = _jsonable(dict(decision_row)) if decision_row else None
 
         config_version_names = sorted(
@@ -268,33 +282,52 @@ def create_audit_pack(
         "config_versions.json": _json_bytes(config_data),
         "transcript.json": _json_bytes(transcript_data),
     }
-    if signing_key is None:
-        signing_key = load_signing_key()
-    public_key = signing_key.public_key().public_bytes(
-        encoding=serialization.Encoding.Raw,
-        format=serialization.PublicFormat.Raw,
-    )
+    try:
+        signing_specs = signing_key_specs(signing_key)
+    except (TypeError, ValueError) as error:
+        raise AuditPackError(
+            "Could not load the configured audit signing keys."
+        ) from error
+    if not signing_specs:
+        raise AuditPackError(
+            "AUDIT_SIGNING_KEY or AUDIT_SIGNING_KEYS_JSON is not configured."
+        )
+    signature_metadata = [
+        {"v": 2, "alg": spec["alg"], "kid": spec["kid"]} for spec in signing_specs
+    ]
     manifest = {
-        "format": "kibichi-audit-pack-v1",
+        "format": "kibichi-audit-pack-v2",
+        "v": 2,
         "signal_id": normalized_signal_id,
-        "created_at": datetime.now(timezone.utc).isoformat(timespec="microseconds"),
-        "signature_algorithm": "Ed25519",
-        "signer_public_key_sha256": hashlib.sha256(public_key).hexdigest(),
+        "created_at": datetime.now(UTC).isoformat(timespec="microseconds"),
+        "signature_algorithm": "multiple",
+        "signatures": signature_metadata,
+        "signer_public_keys_sha256": {
+            spec["kid"]: hashlib.sha256(spec["public_key"]).hexdigest()
+            for spec in signing_specs
+        },
         "files": {
             filename: hashlib.sha256(content).hexdigest()
             for filename, content in sorted(contents.items())
         },
     }
     manifest_bytes = _json_bytes(manifest)
-    signature = signing_key.sign(manifest_bytes)
+    signatures = sign_envelopes(manifest_bytes, signing_specs)
+    public_key_data = {
+        "keys": {
+            spec["kid"]: base64.b64encode(spec["public_key"]).decode("ascii")
+            for spec in signing_specs
+        }
+    }
+    signature_data = {"signatures": signatures}
 
     output = io.BytesIO()
     with zipfile.ZipFile(output, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
         for filename, content in contents.items():
             archive.writestr(filename, content)
         archive.writestr(MANIFEST_FILE, manifest_bytes)
-        archive.writestr(SIGNATURE_FILE, signature)
-        archive.writestr(PUBLIC_KEY_FILE, public_key)
+        archive.writestr(SIGNATURE_FILE, _json_bytes(signature_data))
+        archive.writestr(PUBLIC_KEY_FILE, _json_bytes(public_key_data))
     return output.getvalue()
 
 
@@ -312,18 +345,22 @@ def verify_audit_pack(path: str | Path | bytes) -> dict[str, Any]:
                 PUBLIC_KEY_FILE,
             }
             if len(names) != len(set(names)) or set(names) != expected_names:
-                raise AuditPackError("Pack contains missing, duplicate, or unexpected files.")
-            if sum(item.file_size for item in archive.infolist()) > MAX_PACK_UNCOMPRESSED_BYTES:
+                raise AuditPackError(
+                    "Pack contains missing, duplicate, or unexpected files."
+                )
+            if (
+                sum(item.file_size for item in archive.infolist())
+                > MAX_PACK_UNCOMPRESSED_BYTES
+            ):
                 raise AuditPackError("Pack exceeds the maximum uncompressed size.")
             if any(item.file_size > MAX_PACK_FILE_BYTES for item in archive.infolist()):
-                raise AuditPackError("Pack contains a file larger than the allowed limit.")
+                raise AuditPackError(
+                    "Pack contains a file larger than the allowed limit."
+                )
             corrupt = archive.testzip()
             if corrupt:
                 raise AuditPackError(f"ZIP CRC check failed for {corrupt}.")
-            contents = {
-                filename: archive.read(filename)
-                for filename in PACK_FILES
-            }
+            contents = {filename: archive.read(filename) for filename in PACK_FILES}
             manifest_bytes = archive.read(MANIFEST_FILE)
             signature = archive.read(SIGNATURE_FILE)
             public_key_bytes = archive.read(PUBLIC_KEY_FILE)
@@ -336,26 +373,95 @@ def verify_audit_pack(path: str | Path | bytes) -> dict[str, Any]:
             raise AuditPackError("Manifest must be a JSON object.")
         if canonical_json_bytes(manifest) != manifest_bytes:
             raise AuditPackError("Manifest JSON is not canonical.")
-        if manifest.get("format") != "kibichi-audit-pack-v1":
-            raise AuditPackError("Unsupported audit pack format.")
-        if manifest.get("signature_algorithm") != "Ed25519":
-            raise AuditPackError("Unsupported manifest signature algorithm.")
         expected_hashes = manifest.get("files")
-        if not isinstance(expected_hashes, dict) or set(expected_hashes) != set(PACK_FILES):
+        if not isinstance(expected_hashes, dict) or set(expected_hashes) != set(
+            PACK_FILES
+        ):
             raise AuditPackError("Manifest file inventory is invalid.")
         for filename, content in contents.items():
             actual_hash = hashlib.sha256(content).hexdigest()
             if not hmac_compare(actual_hash, expected_hashes[filename]):
                 raise AuditPackError(f"File hash mismatch: {filename}.")
-        if len(public_key_bytes) != 32 or len(signature) != 64:
-            raise AuditPackError("Manifest public key or signature has an invalid size.")
-        fingerprint = hashlib.sha256(public_key_bytes).hexdigest()
-        if not hmac_compare(fingerprint, manifest.get("signer_public_key_sha256", "")):
-            raise AuditPackError("Manifest signer fingerprint does not match its public key.")
-        Ed25519PublicKey.from_public_bytes(public_key_bytes).verify(
-            signature,
-            manifest_bytes,
-        )
+        if manifest.get("format") == "kibichi-audit-pack-v1":
+            if manifest.get("signature_algorithm") != "Ed25519":
+                raise AuditPackError("Unsupported manifest signature algorithm.")
+            if len(public_key_bytes) != 32 or len(signature) != 64:
+                raise AuditPackError(
+                    "Manifest public key or signature has an invalid size."
+                )
+            fingerprint = hashlib.sha256(public_key_bytes).hexdigest()
+            if not hmac_compare(
+                fingerprint, manifest.get("signer_public_key_sha256", "")
+            ):
+                raise AuditPackError(
+                    "Manifest signer fingerprint does not match its public key."
+                )
+            Ed25519PublicKey.from_public_bytes(public_key_bytes).verify(
+                signature,
+                manifest_bytes,
+            )
+        elif manifest.get("format") == "kibichi-audit-pack-v2":
+            if (
+                manifest.get("v") != 2
+                or manifest.get("signature_algorithm") != "multiple"
+            ):
+                raise AuditPackError("Unsupported v2 audit pack metadata.")
+            signature_data = json.loads(signature)
+            public_data = json.loads(public_key_bytes)
+            if (
+                not isinstance(signature_data, dict)
+                or canonical_json_bytes(signature_data) != signature
+                or not isinstance(public_data, dict)
+                or canonical_json_bytes(public_data) != public_key_bytes
+            ):
+                raise AuditPackError(
+                    "Audit signature files are not canonical JSON objects."
+                )
+            envelopes = signature_data.get("signatures")
+            encoded_keys = public_data.get("keys")
+            signature_metadata = manifest.get("signatures")
+            fingerprints = manifest.get("signer_public_keys_sha256")
+            if (
+                not isinstance(envelopes, list)
+                or not envelopes
+                or not isinstance(encoded_keys, dict)
+                or not isinstance(signature_metadata, list)
+                or not isinstance(fingerprints, dict)
+                or len(envelopes) != len(signature_metadata)
+                or set(encoded_keys) != set(fingerprints)
+            ):
+                raise AuditPackError(
+                    "Audit pack signatures or public keys are incomplete."
+                )
+            public_keys = {}
+            for kid, encoded_key in encoded_keys.items():
+                if not isinstance(kid, str) or not isinstance(encoded_key, str):
+                    raise AuditPackError("Audit public-key entries are invalid.")
+                public_key = base64.b64decode(encoded_key, validate=True)
+                public_keys[kid] = public_key
+                fingerprint = hashlib.sha256(public_key).hexdigest()
+                if not hmac_compare(fingerprint, fingerprints.get(kid)):
+                    raise AuditPackError(
+                        f"Audit signer fingerprint mismatch for kid {kid!r}."
+                    )
+            for envelope, metadata in zip(envelopes, signature_metadata, strict=True):
+                if (
+                    not isinstance(envelope, dict)
+                    or not isinstance(metadata, dict)
+                    or any(
+                        envelope.get(key) != metadata.get(key)
+                        for key in ("v", "alg", "kid")
+                    )
+                ):
+                    raise AuditPackError(
+                        "Audit signature metadata does not match its envelope."
+                    )
+            if verify_envelopes(envelopes, public_keys, manifest_bytes) != len(
+                envelopes
+            ):
+                raise AuditPackError("Not all audit-pack signatures could be verified.")
+        else:
+            raise AuditPackError("Unsupported audit pack format.")
         signal_data = json.loads(contents["signal.json"])
         if not isinstance(signal_data, dict):
             raise AuditPackError("Signal file must be a JSON object.")

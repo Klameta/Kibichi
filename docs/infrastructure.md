@@ -1,5 +1,7 @@
 # OCI infrastructure
 
+This page documents the OCI deployment. For Google Cloud Compute Engine deployment, see [GCP deployment](gcp-deployment.md). Both use the same Compose application and single-port routing model, but have separate cloud resources and OpenTofu state.
+
 This guide describes the checked-in OpenTofu configuration and the behavior of `start.bash`, cloud-init, and Docker Compose. Values or recovery procedures that are not established by those files are marked **TODO(confirm)**.
 
 ## 1. Prerequisites
@@ -56,21 +58,53 @@ This guide describes the checked-in OpenTofu configuration and the behavior of `
 3. The script initializes and validates OpenTofu, then applies the configuration, retrying a recognized host-capacity failure every 60 seconds. It then waits for SSH and `/var/lib/bootstrap.done`; cloud-init installs Docker, configures the VM, generates values marked `GENERATE` in `.env.example`, and starts the Compose stack. The script prints the HTTPS application URL, SSH command, and destroy command when the bootstrap marker appears.
 4. To choose a custom domain, set `domain` in the ignored `infra/terraform.tfvars` before provisioning and point its DNS A record to the VM's public IP. An empty value selects `<public-ip-with-dashes>.sslip.io`. Do not repeatedly destroy/recreate the VM or Caddy data just to retry certificate issuance.
 
-## 4. HTTPS and ports
+## 4. One-port routing, HTTPS, and firewall
 
-Caddy redirects HTTP to HTTPS, serves HSTS, and uses Let's Encrypt ACME on the VM. The default hostname is derived from the VM's public IPv4 address using sslip.io; a custom `domain` must resolve to that address. Let's Encrypt currently limits issuance to 50 certificates per registered domain (or IPv4 address) in seven days and five certificates for an exact identifier set in seven days. These limits are global. The sslip.io hostname depends on that public DNS service and shares limits with other sslip.io users. See the [Let's Encrypt rate limits](https://letsencrypt.org/docs/rate-limits/) before repeated issuance.
+Only Caddy publishes a host port. Its single listener is configured by `PUBLIC_PORT`: cloud deployments default to HTTPS on `443`; local demo mode defaults to HTTP on `8080` and binds to loopback. Cloud bootstrap binds publicly only when public app ingress is selected; app tunnel-only mode binds to loopback. All other application and infrastructure services are reachable only over Docker's internal network. HTTP-01 is unavailable because port 80 is not opened or published; Caddy uses Let's Encrypt TLS-ALPN-01 on TCP 443 and automatic HTTP redirects are disabled. Caddy requires TLS 1.3, sets HSTS and security headers, and limits request bodies to 2 MiB. The API applies device/IP rate flags to reports without rejecting or dropping signals.
 
-For a demo or temporary ACME failure, set `CADDY_TLS_ISSUER=internal` in `/opt/app/.env` and recreate Caddy:
-
-```sh
-cd /opt/app && docker compose up -d --force-recreate caddy
+```mermaid
+flowchart LR
+  B[Browser] -->|one TCP port: PUBLIC_PORT| C[Caddy]
+  C -->|/| UI[Console static build]
+  C -->|/api/* strip prefix| API[FastAPI]
+  C -->|/ws/* strip prefix, WebSocket| API
+  C -->|/m/*| M[Expo web build]
+  C -->|/tiles/* byte ranges| T[tiles volume]
+  C -->|/media/*| API
+  C -->|/grafana/* guarded| G[Optional Grafana]
+  C -->|/healthz| API
+  API --> D[(PostgreSQL)]
+  API --> R[(Redis)]
+  API --> S[(MinIO)]
+  W[Workers, Prometheus, Loki] --- D
 ```
 
-This uses Caddy's local internal CA, not a publicly trusted certificate. Trust the CA on demo clients if required. Because HSTS remains enabled, browsers may not offer a bypass for the certificate warning. Set the issuer back to `acme` and recreate Caddy when public issuance is available again.
+| Path | Destination and behavior |
+|---|---|
+| `/` | Console static build with SPA fallback |
+| `/api/*` | FastAPI; Caddy strips `/api`; OpenAPI and docs use the `/api` root path |
+| `/ws/*` | FastAPI WebSockets; Caddy strips `/ws`, handles upgrades natively, disables buffering, and allows long-lived streams |
+| `/m/*` | Expo web build under `/m/` |
+| `/tiles/*` | Static files from `tiles/`; Caddy file serving supports HTTP byte ranges |
+| `/media/*` | Proxied only to FastAPI; **TODO(confirm):** this checkout has no signed-media API handler yet |
+| `/grafana/*` | Optional monitoring profile, guarded by Caddy Basic Auth and Grafana login |
+| `/healthz` | FastAPI health check |
 
-The OCI NSG allows TCP 22 only from `allowed_ssh_cidr`, allows TCP 80/443 publicly, and allows TCP 8080 publicly only when `expose_demo_port=true`. Compose publishes Caddy on 80, 443, and 8080; the NSG keeps 8080 closed by default. Optional Grafana and Prometheus ports bind to VM loopback and are reached through the SSH tunnel. The cloud-init script inserts persistent INPUT-chain accepts for 22/80/443, but Docker-published traffic can traverse Docker forwarding chains instead; the INPUT rules alone do not prove the host firewall permits web traffic (**TODO(confirm):** tested host-firewall recovery procedure).
+PostgreSQL, Redis, MinIO (including its console), Prometheus, Loki, Tempo, and workers have no host-published ports. FastAPI trusts forwarded headers only from Caddy's statically assigned `172.30.0.254`; keep that address aligned with the Compose internal network. There is no separate Keycloak/auth-admin container in this Compose stack. The repository currently has no PMTiles dataset in `tiles/`; add a licensed `.pmtiles` file there (**TODO(confirm)**).
 
-## 5. SSH access, tunnels, and key rotation
+For HTTPS, `domain` must resolve to the VM. If it is empty, OpenTofu derives an sslip.io name from the public IPv4 address. Let's Encrypt currently limits issuance to 50 certificates per registered domain (or IPv4 address) in seven days and five certificates for an exact identifier set in seven days. sslip.io is a shared DNS service, so avoid repeated issuance; see [Let's Encrypt rate limits](https://letsencrypt.org/docs/rate-limits/). HTTP-to-HTTPS redirection is intentionally not configured: the single-port deployment does not listen on port 80.
+
+For a local, self-signed HTTPS demo, set `CADDY_TLS_MODE=internal` and `PUBLIC_PORT=443` in `.env`, then recreate the stack:
+
+```sh
+docker compose up -d --force-recreate caddy
+```
+
+The internal CA certificate is not publicly trusted. Local HTTP demo mode uses `CADDY_TLS_MODE=off` and `PUBLIC_PORT=8080`. HSTS is sent only in TLS modes.
+
+The OCI NSG opens the configured application port only unless `app_via_tunnel_only=true`; SSH port 22 is restricted to `allowed_ssh_cidr` unless `ssh_via_tunnel_only=true`. Cloud-init installs managed iptables chains: SSH is restricted to the configured CIDR (or dropped in SSH tunnel-only mode), and Docker's `DOCKER-USER` chain allows the selected app port or drops it in app tunnel-only mode. Tunnel-only app mode binds Caddy's host port to `127.0.0.1`. **TODO(confirm):** verify behavior on the target Ubuntu image after Docker upgrades and reboot. `start.bash` currently requires SSH to verify initial provisioning and refuses `ssh_via_tunnel_only=true`; use an independent management route and a different bootstrap-verification method before enabling that option.
+
+## 5. SSH access, application forwarding, and key rotation
 
 1. Configure the local SSH alias and connect:
 
@@ -84,21 +118,48 @@ The OCI NSG allows TCP 22 only from `allowed_ssh_cidr`, allows TCP 80/443 public
    ssh kibichi
    ```
 
-2. To enable monitoring on the VM, run this from `/opt/app` after connecting:
+2. To make the entire app available only through SSH, set `app_via_tunnel_only=true` in `infra/terraform.tfvars`, apply the network change, then start the local forward:
 
    ```sh
-   docker compose --profile monitoring up -d
+   tofu -chdir=infra apply
+   bash scripts/forward.bash
    ```
 
-   Then start the local tunnels:
+   The forward listens on `127.0.0.1:8443` and reaches the VM's configured Caddy port. App tunnel-only mode removes public app ingress, binds the published Caddy port to loopback, and uses Caddy's internal CA on port 443 because public TLS-ALPN validation cannot reach the closed port. Open the `app_url` output, which uses the app hostname and port 8443. For the hostname to reach the local tunnel, temporarily map it to `127.0.0.1` on the client (remove this entry when finished):
+
+   ```sh
+   APP_HOST="$(tofu -chdir=infra output -raw app_hostname)"
+   printf '127.0.0.1 %s\n' "$APP_HOST" | sudo tee -a /etc/hosts
+   ```
+
+   Tunnel-only HTTPS uses a private CA; retrieve it over the SSH alias and install it only after verifying the certificate fingerprint:
+
+   ```sh
+   ssh kibichi 'cd /opt/app && docker compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt' > kibichi-caddy-root.crt
+   openssl x509 -in kibichi-caddy-root.crt -noout -fingerprint -sha256
+   sudo install -m 0644 kibichi-caddy-root.crt /usr/local/share/ca-certificates/kibichi-caddy.crt
+   sudo update-ca-certificates
+   ```
+
+   Remove the local CA trust and host mapping after tunnel use. **TODO(confirm):** Windows browser trust-store instructions are not verified. OpenTofu applies the NSG change immediately, but the cloud-init host binding/firewall configuration is generated during first boot; changing tunnel mode on an existing VM requires synchronizing its `.env`, firewall service, and Compose stack before relying on the new mode.
+
+   The backwards-compatible tunnel helper invokes the same whole-app forward:
 
    ```sh
    bash scripts/tunnel.bash
    ```
 
-   Open Grafana at `http://localhost:3000` and Prometheus at `http://localhost:9090`. The tunnel process stays in the foreground; stop it with Ctrl-C. The Grafana username is `GRAFANA_ADMIN_USER` (default `admin`); the password is the generated `GRAFANA_ADMIN_PASSWORD` in `/opt/app/.env`. No application login account is seeded.
+   `ssh_via_tunnel_only=true` removes the public SSH ingress rule too. That setting prevents `scripts/ssh.bash` and `scripts/forward.bash` from connecting unless you have an independent management route (for example OCI Console access); it is not the same as closing only the public application port.
 
-3. To rotate the SSH key, generate a new key outside the repository and set a passphrase when prompted:
+3. To enable monitoring persistently, set `GRAFANA_ENABLED=true` and `COMPOSE_PROFILES=monitoring` in `/opt/app/.env`, then start Compose:
+
+   ```sh
+   docker compose up -d
+   ```
+
+   Open Grafana through the same app port at `/grafana/`. First use `GRAFANA_PROXY_USER` and `GRAFANA_PROXY_PASSWORD` from `/opt/app/.env` for Caddy Basic Auth, then sign in to Grafana with `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD` from that file. With the profile off, Caddy returns 404 for `/grafana/*`. Prometheus and Loki are not exposed through Caddy or a host port. `scripts/tunnel.bash` delegates to the whole-app `scripts/forward.bash`; it does not expose separate Grafana or Prometheus ports.
+
+4. To rotate the SSH key, generate a new key outside the repository and set a passphrase when prompted:
 
    ```sh
    ssh-keygen -t ed25519 -f ~/.ssh/kibichi-vm-next
@@ -124,7 +185,7 @@ The OCI NSG allows TCP 22 only from `allowed_ssh_cidr`, allows TCP 80/443 public
 
    Update `ssh_public_key_path` in `infra/terraform.tfvars` for future instance provisioning. **TODO(confirm):** `start.bash` uses the fixed private-key path `~/.ssh/id_ed25519` for its bootstrap SSH wait, so a custom key path is not supported by that wait.
 
-4. If your client egress IP changes, replace the example CIDR below with your current trusted IPv4 CIDR (usually `/32`) and apply the network-rule update:
+5. If your client egress IP changes, replace the example CIDR below with your current trusted IPv4 CIDR (usually `/32`) and apply the network-rule update:
 
    ```sh
    tofu -chdir=infra apply -var='allowed_ssh_cidr=198.51.100.10/32'
@@ -146,7 +207,7 @@ git -C /opt/app checkout -B main FETCH_HEAD
 /opt/app/start.bash --on-vm
 ```
 
-The on-VM script waits for running Compose healthchecks and probes `/healthz`. Its `curl --fail` probe does not follow redirects, so an HTTP redirect can be reported as a successful probe without confirming the final HTTPS response (**TODO(confirm):** make the probe validate the final application response).
+The on-VM script waits for running Compose healthchecks and probes `/healthz` through the configured Caddy listener. The API and documentation are also available below `/api/`.
 
 ## 7. Database and object-storage backups
 
@@ -183,12 +244,16 @@ Back up PostgreSQL and MinIO data first. The local OpenTofu state is `infra/terr
 
 | Symptom | What the repository does / next check |
 |---|---|
-| Out of host capacity | `start.bash` retries this error every 60 seconds, five times by default; OCI capacity and regional availability are outside the repository's control. |
+| Out of host capacity | `start.bash` retries this error every 60 seconds, five times by default; use `./start.bash --capacity-retries 10` to allow ten retries. OCI capacity and regional availability are outside the repository's control. |
 | SSH timeout after the client IP changed | The existing tfvars file is preserved, so the detected IP is not automatically substituted on later runs. Update `allowed_ssh_cidr`; verify the VM IP and host-key pin separately. |
-| OS firewall blocks traffic | The NSG and OS firewall are separate. Cloud-init adds INPUT accepts for 22/80/443, while Docker-published web ports may use forwarding chains. Verify both policies; automated recovery is TODO(confirm). |
+| OS firewall blocks traffic | Confirm `PUBLIC_PORT` is accepted in the OS INPUT and `DOCKER-USER` chains and matches the OCI NSG. Cloud-init installs an idempotent rule for that one port; SSH is conditional on `ssh_via_tunnel_only`. |
 | ARM64 image/build errors | The image lookup filters by the requested OCI shape and Docker installation supports `arm64` and `amd64`. Individual container dependencies still need platform support; no full ARM64 stack result is documented (TODO(confirm)). |
 | Out of memory | The default VM is 2 OCPUs and 12 GiB RAM, cloud-init adds 4 GiB swap, and Compose applies per-service memory/CPU caps. Optional monitoring adds more capped services; limits are ceilings, not a guarantee that the host has enough physical memory. |
-| HTTPS or certificate failure | Verify the hostname resolves to the VM and inbound 80/443 are permitted. Repeated issuance can hit the global Let's Encrypt limits; the internal Caddy issuer is only a demo fallback and is not publicly trusted. |
+| HTTPS or certificate failure | Verify the hostname resolves to the VM, `PUBLIC_PORT=443`, and TCP 443 is permitted by both firewalls. This stack uses TLS-ALPN-01, not HTTP-01; port 80 is intentionally closed and automatic redirects are disabled. Repeated issuance can hit Let's Encrypt limits; `CADDY_TLS_MODE=internal` is a self-signed demo fallback. Tunnel-only mode also uses the internal CA. |
+| WebSocket 400/502 or stuck Connecting | Confirm the browser origin matches `DOMAIN`, the client uses same-origin `/ws/v1/...`, and Caddy's `/ws/*` handler strips `/ws` before forwarding. Caddy performs the WebSocket upgrade; do not override the `Connection` or `Upgrade` headers manually. Check API and Caddy logs and ensure the `connect-src` policy permits the configured origin's WebSocket scheme. Do not use `http://` WebSockets on an HTTPS page. |
+| Wrong console or mobile base path | Console assets use `VITE_BASE_PATH`; the Expo export uses `/m/`. Rebuild the console/mobile asset container after changing either build-time setting and check requests in the browser network panel. |
+| Mixed content | Use relative `/api/`, `/ws/`, `/tiles/`, and `/media/` paths or the configured `PUBLIC_BASE_URL`; ensure the browser host matches `DOMAIN` because the CSP allows WebSockets only for that configured host; remove stale absolute `http://` API URLs from HTTPS builds. |
+| Grafana redirect loop or 404 | Enable the `monitoring` profile, confirm `GF_SERVER_ROOT_URL` ends in `/grafana/` and `GF_SERVER_SERVE_FROM_SUB_PATH=true`, then access it through Caddy at `/grafana/`. |
 | Lost OpenTofu state | State is local by default. Do not run apply/destroy against an unknown existing tenancy state; restore a trusted state backup or follow a reviewed resource-import procedure (TODO(confirm)). |
 
 For a capacity retry, the script accepts up to 20 retries:
@@ -208,6 +273,6 @@ tofu -chdir=infra apply -var='allowed_ssh_cidr=YOUR_PUBLIC_IPV4/32'
 - `VM.Standard.A1.Flex` may fit OCI Always Free compute allocations when the tenancy, region, and quota qualify; availability is not guaranteed. Other shapes and usage beyond free allocations are paid. Boot storage, object storage, and data transfer can also cost money.
 - The €100/month value is a budget target, not an OCI hard cap. The observability dashboard warns at a projected €85/month; that projection is not an invoice. Review current OCI pricing and measured usage before relying on it.
 - Keep `.env`, `infra/terraform.tfvars`, SSH private keys, OCI signing keys, and `terraform.tfstate` out of Git. The repository ignores the local env/tfvars/state files, but ignored files still need local access controls and backups.
-- Restrict `allowed_ssh_cidr` to trusted addresses, keep ports 3000/9090 behind the SSH tunnel, and do not enable `expose_demo_port` unless intentionally required.
-- Change any local fallback credentials before exposing a deployment; cloud-init replaces variables marked `GENERATE` and sets the VM's Caddy issuer to ACME.
+- Restrict `allowed_ssh_cidr` to trusted addresses and enable `app_via_tunnel_only` when the application should not accept public traffic. Do not enable `ssh_via_tunnel_only` without an independent management route.
+- Change any local fallback credentials before exposing a deployment; cloud-init replaces variables marked `GENERATE` and selects ACME TLS on port 443.
 - Keep Ubuntu security updates enabled and protect the OCI API signing key and local OpenTofu state.

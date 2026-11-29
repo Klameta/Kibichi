@@ -8,13 +8,18 @@ name = "kibichi-crypto"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
+    "argon2-cffi>=23.1,<26",
     "cryptography>=43,<47",
+    "PyYAML>=6,<7",
     "rfc9180>=0.4,<0.5",
 ]
 
 [project.optional-dependencies]
 test = [
     "pytest>=8.3,<9",
+]
+hybrid = [
+    "liboqs-python==0.16.0.2",
 ]
 
 [tool.setuptools.packages.find]

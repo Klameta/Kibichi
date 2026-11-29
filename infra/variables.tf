@@ -104,14 +104,37 @@ variable "allowed_ssh_cidr" {
   }
 }
 
-variable "expose_demo_port" {
-  description = "Whether to expose the demo service on TCP port 8080 to all IPv4 addresses; disabled by default."
+variable "public_port" {
+  description = "The single public application listener port. Use 443 for HTTPS/ACME or 8080 for an HTTP demo."
+  type        = number
+
+  default = 443
+
+  validation {
+    condition     = var.public_port == 443 || var.public_port == 8080
+    error_message = "public_port must be 443 (HTTPS) or 8080 (HTTP demo)."
+  }
+}
+
+variable "ssh_via_tunnel_only" {
+  description = "When true, omit the cloud SSH ingress rule; SSH must then be provided by a private network or separate access path."
   type        = bool
   default     = false
 
   validation {
-    condition     = var.expose_demo_port != null
-    error_message = "expose_demo_port must be true or false."
+    condition     = var.ssh_via_tunnel_only != null
+    error_message = "ssh_via_tunnel_only must be true or false."
+  }
+}
+
+variable "app_via_tunnel_only" {
+  description = "When true, omit the public application-port ingress rule and use scripts/forward.bash through an existing SSH path."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = var.app_via_tunnel_only != null
+    error_message = "app_via_tunnel_only must be true or false."
   }
 }
 

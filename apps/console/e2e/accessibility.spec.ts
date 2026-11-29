@@ -45,20 +45,20 @@ async function setupConsole(
     sessionStorage.setItem("kibichi_console_access_token", "a11y-token");
     localStorage.setItem("kibichi_console_theme", "light");
   });
-  await page.route("**/v1/console/me", (route) =>
+  await page.route("**/api/v1/console/me", (route) =>
     route.fulfill({ json: { subject: "a11y-user", role } }),
   );
-  await page.route("**/v1/signals?*", (route) => route.fulfill({ json: signals }));
-  await page.route("**/v1/signals/*/question?*", (route) =>
+  await page.route("**/api/v1/signals?*", (route) => route.fulfill({ json: signals }));
+  await page.route("**/api/v1/signals/*/question?*", (route) =>
     route.fulfill({ json: { question: "What is the safest nearby landmark?" } }),
   );
-  await page.route("**/v1/signals/*/decision", (route) =>
+  await page.route("**/api/v1/signals/*/decision", (route) =>
     route.fulfill({
       status: 201,
       json: { decision_id: "a11y-decision", outcome: "credible", status: "recorded" },
     }),
   );
-  await page.route("**/v1/supervisor/overview", (route) =>
+  await page.route("**/api/v1/supervisor/overview", (route) =>
     route.fulfill({
       json: {
         window_hours: 24,
@@ -71,7 +71,7 @@ async function setupConsole(
       },
     }),
   );
-  await page.route("**/v1/admin/config", (route) =>
+  await page.route("**/api/v1/admin/config", (route) =>
     route.fulfill({
       json: {
         active: { version: configuration.version, configuration, evaluation_metrics: null },
@@ -81,7 +81,7 @@ async function setupConsole(
       },
     }),
   );
-  await page.routeWebSocket("**/v1/stream*", realtimeHandler ?? ((socket) => {
+  await page.routeWebSocket("**/ws/v1/stream*", realtimeHandler ?? ((socket) => {
     socket.onMessage((message) => {
       if (typeof message !== "string") return;
       const request = JSON.parse(message) as { type?: string };
@@ -134,7 +134,7 @@ test("keyboard-only focus order opens a signal and records a decision", async ({
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { name: "Fire" })).toBeVisible();
 
-  await page.route("**/v1/signals/*/decision", async (route) => {
+  await page.route("**/api/v1/signals/*/decision", async (route) => {
     const body = route.request().postDataJSON() as { outcome: string };
     await route.fulfill({
       status: 201,

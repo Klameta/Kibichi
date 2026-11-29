@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+
+exec >> /var/log/kibichi-bootstrap.log 2>&1
+bootstrap_error() {
+  local rc=$?
+  echo "Bootstrap failed at line $LINENO (exit $rc)." >&2
+  exit "$rc"
+}
+trap bootstrap_error ERR
+
+exec 9>/run/kibichi-bootstrap.lock
+flock -n 9 || exit 0
+
+if [[ -f /var/lib/kibichi-bootstrap.done ]]; then
+  echo "Bootstrap already completed; skipping."
+  exit 0
+fi
+
+REPO_URL=${jsonencode(repo_url)}
+REPO_BRANCH=${jsonencode(repo_branch)}
+DOMAIN=${jsonencode(domain)}
+PUBLIC_PORT=${jsonencode(public_port)}
+SSH_VIA_TUNNEL_ONLY=${jsonencode(ssh_via_tunnel_only)}
+APP_VIA_TUNNEL_ONLY=${jsonencode(app_via_tunnel_only)}
+ALLOWED_SSH_CIDR=${jsonencode(allowed_ssh_cidr)}
+
+export DEBIAN_FRONTEND=noninteractive
+export GIT_TERMINAL_PROMPT=0
+
+echo "Installing OS security and Docker prerequisites."
+apt-get update
+apt-get upgrade -y
+printf '%s\n' \
+  'iptables-persistent iptables-persistent/autosave_v4 boolean false' \
+  'iptables-persistent iptables-persistent/autosave_v6 boolean false' \
+  | debconf-set-selections
+apt-get install -y ca-certificates curl git gnupg iptables-persistent fail2ban unattended-upgrades openssl
+
+architecture=$(dpkg --print-architecture)
+case "$architecture" in
+  amd64|arm64) ;;
+  *) echo "Unsupported Docker architecture: $architecture" >&2; exit 1 ;;
+esac
+# shellcheck source=/etc/os-release
+codename=$(awk -F= '$1 == "UBUNTU_CODENAME" { gsub(/"/, "", $2); print $2 }' /etc/os-release)
+if [[ ! "$codename" =~ ^[a-z0-9]+$ ]]; then
+  echo "Could not determine the Ubuntu package codename." >&2
+  exit 1
+fi
+install -m 0755 -d /etc/apt/keyrings
+curl --fail --silent --show-error --location \
+  https://download.docker.com/linux/ubuntu/gpg \
+  --output /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+printf '%s\n' \
+  'Types: deb' \
+  'URIs: https://download.docker.com/linux/ubuntu' \
+  "Suites: $codename" \
+  'Components: stable' \
+  "Architectures: $architecture" \
+  'Signed-By: /etc/apt/keyrings/docker.asc' \
+  > /etc/apt/sources.list.d/docker.sources
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+systemctl enable --now docker
+
+echo "Creating a 4 GiB swapfile if it is not already active."
+if ! swapon --noheadings --raw --show=NAME | grep -Fxq /swapfile; then
+  if [[ ! -f /swapfile ]] || [[ "$(stat -c '%s' /swapfile)" -ne 4294967296 ]]; then
+    rm -f /swapfile
+    if ! fallocate -l 4G /swapfile; then
+      rm -f /swapfile
+      dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
+    fi
+  fi
+  chmod 0600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+fi
+if ! grep -qxF '/swapfile none swap sw 0 0' /etc/fstab; then
+  printf '%s\n' '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
+echo "Configuring persistent host and Docker firewall rules."
+cat > /usr/local/sbin/kibichi-firewall <<FIREWALL
+#!/usr/bin/env bash
+set -Eeuo pipefail
+PUBLIC_PORT=$PUBLIC_PORT
+SSH_VIA_TUNNEL_ONLY=$SSH_VIA_TUNNEL_ONLY
+APP_VIA_TUNNEL_ONLY=$APP_VIA_TUNNEL_ONLY
+ALLOWED_SSH_CIDR=$ALLOWED_SSH_CIDR
+
+iptables -w -N KIBICHI-INPUT 2>/dev/null || true
+iptables -w -F KIBICHI-INPUT
+iptables -w -C INPUT -j KIBICHI-INPUT 2>/dev/null || iptables -w -I INPUT 1 -j KIBICHI-INPUT
+iptables -w -A KIBICHI-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -w -A KIBICHI-INPUT -i lo -j ACCEPT
+if [[ "\$SSH_VIA_TUNNEL_ONLY" != true ]]; then
+  iptables -w -A KIBICHI-INPUT -p tcp -s "\$ALLOWED_SSH_CIDR" --dport 22 -j ACCEPT
+fi
+iptables -w -A KIBICHI-INPUT -p tcp --dport 22 -j DROP
+if [[ "\$APP_VIA_TUNNEL_ONLY" == true ]]; then
+  iptables -w -A KIBICHI-INPUT -p tcp --dport "\$PUBLIC_PORT" -j DROP
+else
+  iptables -w -A KIBICHI-INPUT -p tcp --dport "\$PUBLIC_PORT" -j ACCEPT
+fi
+iptables -w -A KIBICHI-INPUT -j RETURN
+
+iptables -w -N KIBICHI-DOCKER-USER 2>/dev/null || true
+iptables -w -F KIBICHI-DOCKER-USER
+iptables -w -C DOCKER-USER -j KIBICHI-DOCKER-USER 2>/dev/null || iptables -w -I DOCKER-USER 1 -j KIBICHI-DOCKER-USER
+iptables -w -A KIBICHI-DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+if [[ "\$APP_VIA_TUNNEL_ONLY" == true ]]; then
+  iptables -w -A KIBICHI-DOCKER-USER -p tcp --dport "\$PUBLIC_PORT" -j DROP
+else
+  iptables -w -A KIBICHI-DOCKER-USER -p tcp --dport "\$PUBLIC_PORT" -j ACCEPT
+fi
+iptables -w -A KIBICHI-DOCKER-USER -j RETURN
+FIREWALL
+chmod 0750 /usr/local/sbin/kibichi-firewall
+cat > /etc/systemd/system/kibichi-firewall.service <<'FIREWALL_UNIT'
+[Unit]
+Description=Kibichi single-port host firewall rules
+Requires=docker.service
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/kibichi-firewall
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+FIREWALL_UNIT
+systemctl daemon-reload
+systemctl enable --now kibichi-firewall.service
+
+echo "Hardening SSH and enabling fail2ban and unattended upgrades."
+install -d -m 0755 /etc/ssh/sshd_config.d
+cat > /etc/ssh/sshd_config.d/00-kibichi-hardening.conf <<'SSHD'
+PasswordAuthentication no
+PermitRootLogin no
+MaxAuthTries 3
+SSHD
+chmod 0644 /etc/ssh/sshd_config.d/00-kibichi-hardening.conf
+sshd -t
+systemctl restart ssh
+cat > /etc/fail2ban/jail.d/sshd.local <<'FAIL2BAN'
+[sshd]
+enabled = true
+maxretry = 3
+FAIL2BAN
+systemctl enable --now fail2ban
+systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
+
+echo "Checking out the configured application branch."
+if [[ -d /opt/app/.git ]]; then
+  git -C /opt/app remote set-url origin "$REPO_URL"
+  git -C /opt/app fetch --depth 1 origin "$REPO_BRANCH"
+  git -C /opt/app checkout -B "$REPO_BRANCH" FETCH_HEAD
+else
+  if [[ -e /opt/app ]] && [[ -n "$(find /opt/app -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+    echo "/opt/app exists and is not an empty Git checkout." >&2
+    exit 1
+  fi
+  git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" /opt/app
+fi
+
+if [[ ! -f /opt/app/.env.example ]]; then
+  echo "Repository does not contain .env.example." >&2
+  exit 1
+fi
+if [[ ! -f /opt/app/.env ]]; then
+  install -m 0600 /opt/app/.env.example /opt/app/.env
+fi
+
+echo "Generating marked secrets and deployment URLs without logging secret values."
+python3 - /opt/app/.env.example /opt/app/.env "$DOMAIN" "$PUBLIC_PORT" "$APP_VIA_TUNNEL_ONLY" <<'PYTHON'
+import base64
+import os
+import re
+import secrets
+import sys
+import tempfile
+from pathlib import Path
+
+example_path = Path(sys.argv[1])
+env_path = Path(sys.argv[2])
+domain = sys.argv[3]
+public_port = sys.argv[4]
+app_tunnel_only = sys.argv[5] == "true"
+
+def parse(line):
+    body = line.rstrip("\r\n")
+    if not body or body.lstrip().startswith("#") or "=" not in body:
+        return None
+    key, value = body.split("=", 1)
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+        return None
+    return key, value
+
+example_lines = example_path.read_text(encoding="utf-8").splitlines(keepends=True)
+example_values = {}
+marked = set()
+marker_pattern = re.compile(r"#\s*GENERATE:\s*([A-Za-z_][A-Za-z0-9_]*)\s*$")
+for line in example_lines:
+    marker = marker_pattern.fullmatch(line.strip())
+    if marker:
+        marked.add(marker.group(1))
+    item = parse(line)
+    if item:
+        example_values[item[0]] = item[1]
+if marked.difference(example_values):
+    raise RuntimeError("a GENERATE marker does not name a variable in .env.example")
+
+listener_port = "8443" if app_tunnel_only else public_port
+scheme = "https" if public_port == "443" else "http"
+authority = domain if listener_port == "443" else f"{domain}:{listener_port}"
+forced = {
+    "DOMAIN": domain,
+    "PUBLIC_PORT": public_port,
+    "PUBLIC_BIND_ADDRESS": "127.0.0.1" if app_tunnel_only else "0.0.0.0",
+    "CADDY_TLS_MODE": ("internal" if app_tunnel_only else "acme") if public_port == "443" else "off",
+    "PUBLIC_BASE_URL": f"{scheme}://{authority}",
+    "GF_SERVER_ROOT_URL": f"{scheme}://{authority}/grafana/",
+    "GF_SECURITY_COOKIE_SECURE": "true" if public_port == "443" else "false",
+}
+
+def generate(key):
+    data = secrets.token_bytes(32)
+    return base64.b64encode(data).decode("ascii") if key == "AUDIT_SIGNING_KEY" else data.hex()
+
+lines = env_path.read_text(encoding="utf-8").splitlines(keepends=True)
+seen = set()
+generated = {}
+result = []
+for line in lines:
+    item = parse(line)
+    if item and item[0] in forced:
+        key = item[0]
+        seen.add(key)
+        ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+        line = f"{key}={forced[key]}{ending}"
+    elif item and item[0] in marked:
+        key, value = item
+        seen.add(key)
+        if value.strip() in {"GENERATE", example_values[key].strip()}:
+            if key not in generated:
+                generated[key] = generate(key)
+            ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+            line = f"{key}={generated[key]}{ending}"
+    result.append(line)
+
+for line in example_lines:
+    item = parse(line)
+    if item and item[0] in marked and item[0] not in seen:
+        key = item[0]
+        generated[key] = generate(key)
+        ending = "\r\n" if line.endswith("\r\n") else "\n"
+        result.append(f"{key}={generated[key]}{ending}")
+for key, value in forced.items():
+    if key not in seen:
+        result.append(f"{key}={value}\n")
+
+fd, temporary = tempfile.mkstemp(prefix=".env.", dir=env_path.parent)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+        stream.writelines(result)
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, env_path)
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+os.chmod(env_path, 0o600)
+PYTHON
+
+chown -R ubuntu:ubuntu /opt/app
+chmod 0600 /opt/app/.env
+chmod 0755 /opt/app/start.bash
+echo "Starting and checking the Compose stack."
+/opt/app/start.bash --on-vm
+
+cat > /etc/systemd/system/app.service <<'APP_UNIT'
+[Unit]
+Description=Kibichi application stack
+Requires=docker.service kibichi-firewall.service
+Wants=network-online.target
+After=docker.service kibichi-firewall.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/app
+ExecStart=/usr/bin/docker compose up -d
+ExecStop=/usr/bin/docker compose down
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target
+APP_UNIT
+chmod 0644 /etc/systemd/system/app.service
+systemctl daemon-reload
+systemctl enable --now app.service
+
+date --utc --iso-8601=seconds > /var/lib/kibichi-bootstrap.done
+chmod 0644 /var/lib/kibichi-bootstrap.done
+echo "GCP bootstrap completed successfully."

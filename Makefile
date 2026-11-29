@@ -46,3 +46,9 @@ infra-check:
 	tflint --chdir=infra --init
 	tflint --chdir=infra
 	trivy config --exit-code 1 --severity HIGH,CRITICAL infra
+	tofu -chdir=infra/gcp fmt -check -recursive
+	tofu -chdir=infra/gcp init -backend=false -input=false
+	tofu -chdir=infra/gcp validate
+	tofu -chdir=infra/gcp test
+	tflint --chdir=infra/gcp --init
+	tflint --chdir=infra/gcp

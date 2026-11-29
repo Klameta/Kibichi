@@ -18,8 +18,8 @@ write_files:
         exit 0
       fi
 
-      if [ "$#" -ne 4 ]; then
-        echo "Expected repo URL, branch, admin user, and domain arguments." >&2
+      if [ "$#" -ne 7 ]; then
+        echo "Expected repo URL, branch, admin user, domain, public port, SSH mode, and app mode arguments." >&2
         exit 2
       fi
 
@@ -27,6 +27,9 @@ write_files:
       REPO_BRANCH=$2
       ADMIN_USER=$3
       DOMAIN=$4
+      PUBLIC_PORT=$5
+      SSH_VIA_TUNNEL_ONLY=$6
+      APP_VIA_TUNNEL_ONLY=$7
 
       if [[ ! "$REPO_URL" =~ ^https://[^/@?#]+/[^@[:space:]?#]+$ ]]; then
         echo "Repository URL must be public HTTPS without embedded credentials." >&2
@@ -43,6 +46,18 @@ write_files:
       DOMAIN_RE='^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$'
       if [[ -n "$DOMAIN" && ! "$DOMAIN" =~ $DOMAIN_RE ]]; then
         echo "Configured domain is not a valid DNS hostname." >&2
+        exit 2
+      fi
+      if [[ ! "$PUBLIC_PORT" =~ ^(443|8080)$ ]]; then
+        echo "PUBLIC_PORT must be 443 or 8080." >&2
+        exit 2
+      fi
+      if [[ "$SSH_VIA_TUNNEL_ONLY" != true && "$SSH_VIA_TUNNEL_ONLY" != false ]]; then
+        echo "SSH_VIA_TUNNEL_ONLY must be true or false." >&2
+        exit 2
+      fi
+      if [[ "$APP_VIA_TUNNEL_ONLY" != true && "$APP_VIA_TUNNEL_ONLY" != false ]]; then
+        echo "APP_VIA_TUNNEL_ONLY must be true or false." >&2
         exit 2
       fi
       if [[ -z "$DOMAIN" ]]; then
@@ -107,13 +122,62 @@ write_files:
         printf '%s\n' '/swapfile none swap sw 0 0' >> /etc/fstab
       fi
 
-      echo "Installing persistent inbound firewall accepts for SSH and web traffic."
-      for port in 22 80 443; do
-        if ! iptables -w -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null; then
-          iptables -w -I INPUT 1 -p tcp --dport "$port" -j ACCEPT
-        fi
-      done
-      netfilter-persistent save
+      echo "Configuring persistent host and Docker firewall rules for the selected access mode."
+      cat > /usr/local/sbin/kibichi-firewall <<'FIREWALL'
+      #!/usr/bin/env bash
+      set -Eeuo pipefail
+      PUBLIC_PORT=${jsonencode(public_port)}
+      SSH_VIA_TUNNEL_ONLY=${jsonencode(ssh_via_tunnel_only)}
+      APP_VIA_TUNNEL_ONLY=${jsonencode(app_via_tunnel_only)}
+      ALLOWED_SSH_CIDR=${jsonencode(allowed_ssh_cidr)}
+
+      iptables -w -N KIBICHI-INPUT 2>/dev/null || true
+      iptables -w -F KIBICHI-INPUT
+      iptables -w -C INPUT -j KIBICHI-INPUT 2>/dev/null \
+        || iptables -w -I INPUT 1 -j KIBICHI-INPUT
+      iptables -w -A KIBICHI-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+      iptables -w -A KIBICHI-INPUT -i lo -j ACCEPT
+      if [[ "$SSH_VIA_TUNNEL_ONLY" != true ]]; then
+        iptables -w -A KIBICHI-INPUT -p tcp -s "$ALLOWED_SSH_CIDR" --dport 22 -j ACCEPT
+      fi
+      iptables -w -A KIBICHI-INPUT -p tcp --dport 22 -j DROP
+      if [[ "$APP_VIA_TUNNEL_ONLY" == true ]]; then
+        iptables -w -A KIBICHI-INPUT -p tcp --dport "$PUBLIC_PORT" -j DROP
+      else
+        iptables -w -A KIBICHI-INPUT -p tcp --dport "$PUBLIC_PORT" -j ACCEPT
+      fi
+      iptables -w -A KIBICHI-INPUT -j RETURN
+
+      iptables -w -N KIBICHI-DOCKER-USER 2>/dev/null || true
+      iptables -w -F KIBICHI-DOCKER-USER
+      iptables -w -C DOCKER-USER -j KIBICHI-DOCKER-USER 2>/dev/null \
+        || iptables -w -I DOCKER-USER 1 -j KIBICHI-DOCKER-USER
+      iptables -w -A KIBICHI-DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+      if [[ "$APP_VIA_TUNNEL_ONLY" == true ]]; then
+        iptables -w -A KIBICHI-DOCKER-USER -p tcp --dport "$PUBLIC_PORT" -j DROP
+      else
+        iptables -w -A KIBICHI-DOCKER-USER -p tcp --dport "$PUBLIC_PORT" -j ACCEPT
+      fi
+      iptables -w -A KIBICHI-DOCKER-USER -j RETURN
+      FIREWALL
+      chmod 0750 /usr/local/sbin/kibichi-firewall
+      cat > /etc/systemd/system/kibichi-firewall.service <<'FIREWALL_UNIT'
+      [Unit]
+      Description=Kibichi single-port host firewall rules
+      Requires=docker.service
+      After=docker.service
+      PartOf=docker.service
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/kibichi-firewall
+      RemainAfterExit=yes
+
+      [Install]
+      WantedBy=multi-user.target
+      FIREWALL_UNIT
+      systemctl daemon-reload
+      systemctl enable --now kibichi-firewall.service
 
       echo "Hardening SSH and enabling fail2ban and unattended upgrades."
       install -d -m 0755 /etc/ssh/sshd_config.d
@@ -156,7 +220,7 @@ write_files:
       fi
 
       echo "Generating secrets marked GENERATE without logging their values."
-      python3 - /opt/app/.env.example /opt/app/.env "$DOMAIN" <<'PYTHON'
+      python3 - /opt/app/.env.example /opt/app/.env "$DOMAIN" "$PUBLIC_PORT" "$APP_VIA_TUNNEL_ONLY" <<'PYTHON'
       import os
       import re
       import subprocess
@@ -203,7 +267,22 @@ write_files:
       seen = set()
       generated = {}
       result_lines = []
-      forced_values = {"DOMAIN": domain, "CADDY_TLS_ISSUER": "acme"}
+      public_port = sys.argv[4]
+      app_tunnel_only = sys.argv[5] == "true"
+      listener_port = "8443" if app_tunnel_only else public_port
+      scheme = "https" if public_port == "443" else "http"
+      authority = domain if listener_port == "443" else f"{domain}:{listener_port}"
+      forced_values = {
+          "DOMAIN": domain,
+          "PUBLIC_PORT": public_port,
+          "PUBLIC_BIND_ADDRESS": "127.0.0.1" if app_tunnel_only else "0.0.0.0",
+          "CADDY_TLS_MODE": (
+              "internal" if app_tunnel_only else "acme"
+          ) if public_port == "443" else "off",
+          "PUBLIC_BASE_URL": f"{scheme}://{authority}",
+          "GF_SERVER_ROOT_URL": f"{scheme}://{authority}/grafana/",
+          "GF_SECURITY_COOKIE_SECURE": "true" if public_port == "443" else "false",
+      }
       for line in env_lines:
           item = parsed(line)
           if item is not None and item[0] in forced_values:
@@ -280,4 +359,4 @@ write_files:
       echo "Bootstrap completed successfully."
 
 runcmd:
-  - [bash, /usr/local/sbin/bootstrap-app, ${jsonencode(repo_url)}, ${jsonencode(repo_branch)}, ${jsonencode(admin_user)}, ${jsonencode(domain)}]
+  - [bash, /usr/local/sbin/bootstrap-app, ${jsonencode(repo_url)}, ${jsonencode(repo_branch)}, ${jsonencode(admin_user)}, ${jsonencode(domain)}, ${jsonencode(public_port)}, ${jsonencode(ssh_via_tunnel_only)}, ${jsonencode(app_via_tunnel_only)}]

@@ -1,14 +1,14 @@
 # Threat model: verifies interoperability through local subprocesses using disposable test-only keys.
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
+import importlib.util
 
 import pytest
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from kibichi_crypto import (
     AES_256_GCM_ENVELOPE,
     HPKE_X25519_CHACHA20,
@@ -18,10 +18,19 @@ from kibichi_crypto import (
     sign,
     verify,
 )
+from kibichi_crypto.registry import (
+    HYBRID_ED25519_ML_DSA_65,
+    HYBRID_X25519_ML_KEM_768,
+    KEM_REGISTRY,
+    SIGNER_REGISTRY,
+    enable_hybrid_algorithms,
+)
 
 NODE = shutil.which("node")
 BRIDGE = Path(__file__).resolve().parents[2] / "crypto-ts" / "tests" / "interop.mjs"
-pytestmark = pytest.mark.skipif(NODE is None, reason="Node.js is required for cross-language tests.")
+pytestmark = pytest.mark.skipif(
+    NODE is None, reason="Node.js is required for cross-language tests."
+)
 
 
 def _node(request):
@@ -63,7 +72,9 @@ def test_typescript_encrypts_python_decrypts(alg):
             "aad": _hex(aad),
         }
     )
-    assert set(envelope) == {"v", "alg", "kid", "nonce", "ct"}
+    assert set(envelope) == {"v", "alg", "kid", "nonce", "ct"} | (
+        {"wrapped_key"} if alg == AES_256_GCM_ENVELOPE else set()
+    )
     assert open_envelope(envelope, keyring, aad=aad) == plaintext
 
 
@@ -93,7 +104,9 @@ def test_python_encrypts_typescript_decrypts(alg):
 
 
 def test_ed25519_signature_interoperates_between_languages():
-    seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    seed = bytes.fromhex(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+    )
     key = Ed25519PrivateKey.from_private_bytes(seed)
     public_key = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     message = b"cross-language signature"
@@ -117,3 +130,53 @@ def test_ed25519_signature_interoperates_between_languages():
         }
     )
     assert verify(typescript_signature, {"signing-v1": public_key}, message)
+
+
+def test_hybrid_algorithms_interoperate_between_python_and_typescript():
+    if importlib.util.find_spec("oqs") is None or shutil.which("cmake") is None:
+        pytest.skip("liboqs and CMake are required for hybrid cross-language tests.")
+    try:
+        enable_hybrid_algorithms()
+    except (FileNotFoundError, RuntimeError) as error:
+        pytest.skip(f"liboqs native library is unavailable: {error}")
+    kem = KEM_REGISTRY[HYBRID_X25519_ML_KEM_768]
+    private_key, public_key = kem.generate_keypair()
+    encapsulated = _node(
+        {
+            "operation": "hybrid_encapsulate",
+            "key": _hex(public_key),
+        }
+    )
+    ciphertext = bytes.fromhex(encapsulated["encapsulation"])
+    assert bytes.fromhex(encapsulated["sharedSecret"]) == kem.decapsulate(
+        private_key,
+        ciphertext,
+    )
+
+    signer = SIGNER_REGISTRY[HYBRID_ED25519_ML_DSA_65]
+    signing_key, verification_key = signer.generate_keypair()
+    message = b"cross-language post-quantum signature"
+    python_signature = sign(
+        "hybrid-test",
+        signing_key,
+        message,
+        alg=HYBRID_ED25519_ML_DSA_65,
+    )
+    assert _node(
+        {
+            "operation": "hybrid_verify",
+            "envelope": python_signature,
+            "key": _hex(verification_key),
+            "message": _hex(message),
+        }
+    )["valid"]
+
+    typescript_signature = _node(
+        {
+            "operation": "hybrid_sign",
+            "kid": "hybrid-test",
+            "key": _hex(signing_key),
+            "message": _hex(message),
+        }
+    )
+    assert verify(typescript_signature, {"hybrid-test": verification_key}, message)

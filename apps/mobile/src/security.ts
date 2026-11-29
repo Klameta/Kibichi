@@ -7,6 +7,7 @@ import {
   sign,
 } from "@kibichi/crypto-ts";
 import { canonicalJson, makeNonce } from "./workflow";
+import { isPublicApiConfigured, mobileApiUrl } from "./publicConfig";
 
 export interface DeviceSignals {
   gps_accuracy_m: number | null;
@@ -93,8 +94,7 @@ export async function submitEncryptedReport(
   status: string;
   demo_artifact?: { encrypted: object; signature: object };
 }> {
-  const apiUrl = process.env.EXPO_PUBLIC_API_URL;
-  if (!apiUrl) {
+  if (!isPublicApiConfigured()) {
     const demoArtifact = await createLocalDemoArtifact(report);
     return {
       signal_id: `demo-${Date.now()}`,
@@ -102,6 +102,8 @@ export async function submitEncryptedReport(
       demo_artifact: demoArtifact,
     };
   }
+  const apiUrl = mobileApiUrl("/api/v1/reports");
+  if (!apiUrl) throw new Error("PUBLIC_BASE_URL is invalid or unavailable.");
   if (report.photo_uri || report.voice_note_uri) {
     throw new Error(
       "Live media upload is not configured. Remove the attachment or use the offline demo.",
@@ -136,7 +138,7 @@ export async function submitEncryptedReport(
     identity.kid,
     canonicalJson(submission),
   );
-  const response = await fetch(`${apiUrl.replace(/\/$/, "")}/v1/reports`, {
+  const response = await fetch(apiUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

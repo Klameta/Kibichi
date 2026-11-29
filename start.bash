@@ -156,7 +156,8 @@ wait_for_compose_health() {
 }
 
 run_on_vm() {
-  local http_port deadline health_url pull_log up_log port_mapping
+  local public_port deadline health_url pull_log up_log port_mapping scheme domain tls_mode
+  local -a curl_args=()
   [[ "$(uname -s)" == "Linux" ]] || fail "--on-vm must run on the Linux server."
   command -v docker >/dev/null 2>&1 || fail "Docker is not installed."
   command -v curl >/dev/null 2>&1 || fail "curl is not installed."
@@ -185,24 +186,42 @@ run_on_vm() {
 
   wait_for_compose_health
 
-  http_port="${CADDY_HTTP_PORT:-80}"
-  if port_mapping="$(docker compose port caddy 80 2>/dev/null)"; then
+  env_value() {
+    local key="$1"
+    sed -n "s/^${key}=//p" "$SCRIPT_DIR/.env" | tail -n 1
+  }
+  public_port="${PUBLIC_PORT:-$(env_value PUBLIC_PORT)}"
+  public_port="${public_port:-8080}"
+  domain="${DOMAIN:-$(env_value DOMAIN)}"
+  domain="${domain:-localhost}"
+  tls_mode="${CADDY_TLS_MODE:-$(env_value CADDY_TLS_MODE)}"
+  tls_mode="${tls_mode:-off}"
+  [[ "$public_port" =~ ^[0-9]{1,5}$ ]] || fail "PUBLIC_PORT must be a valid TCP port."
+  ((10#$public_port >= 1 && 10#$public_port <= 65535)) || fail "PUBLIC_PORT must be between 1 and 65535."
+  if port_mapping="$(docker compose port caddy "$public_port" 2>/dev/null)"; then
     port_mapping="${port_mapping%%$'\n'*}"
-    if [[ "$port_mapping" =~ :([0-9]{1,5})$ ]]; then
-      http_port="${BASH_REMATCH[1]}"
-    elif [[ -z "${CADDY_HTTP_PORT:-}" ]]; then
-      fail "Could not determine the published HTTP port for Caddy."
-    fi
-  elif [[ -z "${CADDY_HTTP_PORT:-}" ]]; then
-    fail "Could not determine the published HTTP port for Caddy."
+    [[ "$port_mapping" =~ :([0-9]{1,5})$ ]] || fail "Could not determine Caddy's published application port."
+    [[ "${BASH_REMATCH[1]}" == "$public_port" ]] || fail "Caddy's published host port does not match PUBLIC_PORT."
+  else
+    fail "Could not determine Caddy's published application port."
   fi
-  [[ "$http_port" =~ ^[0-9]{1,5}$ ]] || fail "CADDY_HTTP_PORT must be a valid TCP port."
-  ((10#$http_port >= 1 && 10#$http_port <= 65535)) || fail "CADDY_HTTP_PORT must be between 1 and 65535."
-  health_url="http://127.0.0.1:${http_port}/healthz"
+  if [[ "$tls_mode" != "off" ]]; then
+    scheme="https"
+  else
+    scheme="http"
+  fi
+  health_url="${scheme}://${domain}:${public_port}/healthz"
+  curl_args+=(--resolve "${domain}:${public_port}:127.0.0.1")
   deadline=$((SECONDS + HEALTH_TIMEOUT))
   step "Checking GET /healthz."
   while ((SECONDS < deadline)); do
-    if curl --silent --fail --max-time 5 --request GET "$health_url" >/dev/null 2>&1; then
+    if [[ "$tls_mode" == "internal" ]]; then
+      if curl --silent --fail --insecure --max-time 5 --request GET "${curl_args[@]}" "$health_url" >/dev/null 2>&1; then
+        success "GET /healthz succeeded."
+        docker compose ps
+        return
+      fi
+    elif curl --silent --fail --max-time 5 --request GET "${curl_args[@]}" "$health_url" >/dev/null 2>&1; then
       success "GET /healthz succeeded."
       docker compose ps
       return
@@ -639,6 +658,9 @@ run_local() {
   step "Initializing and validating the OpenTofu configuration."
   tofu -chdir="$INFRA_DIR" init -input=false
   tofu -chdir="$INFRA_DIR" validate
+  if grep -Eq '^[[:space:]]*ssh_via_tunnel_only[[:space:]]*=[[:space:]]*true([[:space:]]*(#.*)?)?$' "$TFVARS_FILE"; then
+    fail "start.bash needs SSH to confirm cloud-init completion; disable ssh_via_tunnel_only or use another bootstrap-verification method."
+  fi
   confirm_apply
   apply_with_capacity_retries
 

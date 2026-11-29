@@ -33,6 +33,9 @@ REAUTH_NOTICE_SECONDS = 30
 HEARTBEAT_INTERVAL_SECONDS = 20
 MAX_REPLAY_EVENTS = 100
 MAX_EVENT_HISTORY = 10_000
+MAX_REDIS_MESSAGE_BYTES = int(
+    os.environ.get("MAX_REDIS_MESSAGE_BYTES", str(4 * 1024 * 1024))
+)
 EVENT_STREAM = "realtime:events"
 TRANSCRIPT_CHANNEL_PATTERN = "transcript:*"
 EVENT_CHANNELS = ("signal.created", "score.updated", "decision.made")
@@ -158,6 +161,18 @@ def publish_realtime_event(
         sort_keys=True,
         separators=(",", ":"),
     )
+    size_guard = {**stored_event, "seq": "0" * 32}
+    encoded_size_guard = json.dumps(
+        size_guard,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    max_message_bytes = int(
+        os.environ.get("MAX_REDIS_MESSAGE_BYTES", str(MAX_REDIS_MESSAGE_BYTES))
+    )
+    if len(encoded_size_guard.encode("utf-8")) > max_message_bytes:
+        raise ValueError(f"Realtime event exceeds the {max_message_bytes}-byte limit.")
     cursor = redis_client.xadd(
         EVENT_STREAM,
         {"event": encoded},

@@ -21,6 +21,7 @@ import {
 import type { Coordinates, Locale, ReportStatus } from "./workflow";
 import { buildLocationEvidence, parseCoordinateInput, statusMessage } from "./workflow";
 import { collectDeviceSignals, submitEncryptedReport } from "./security";
+import { isPublicApiConfigured } from "./publicConfig";
 import { t, type MobileMessage } from "./i18n";
 
 type Screen = "onboarding" | "home" | "types" | "location" | "details" | "status";
@@ -158,7 +159,7 @@ export function App() {
   const [isRecording, setIsRecording] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState("");
-  const [demoMode, setDemoMode] = useState(!process.env.EXPO_PUBLIC_API_URL);
+  const [demoMode, setDemoMode] = useState(!isPublicApiConfigured());
   const [signalId, setSignalId] = useState("");
   const [demoArtifact, setDemoArtifact] = useState<{ encrypted: object; signature: object } | null>(null);
   const [status, setStatus] = useState<ReportStatus>(initialStatus);
@@ -320,7 +321,10 @@ export function App() {
 
   const renderTopBar = () => (
     <View style={styles.topBar}>
-      <Text accessibilityRole="header" allowFontScaling style={styles.brand}>{copy("app")}</Text>
+      <View style={styles.brandWrap}>
+        <Text accessible={false} style={styles.brandMark}>K</Text>
+        <Text accessibilityRole="header" allowFontScaling style={styles.brand}>{copy("app")}</Text>
+      </View>
       <View style={styles.topBarControls}>
         <Pressable
           accessibilityRole="button"
@@ -421,6 +425,9 @@ export function App() {
     <View style={styles.panel}>
       <Text accessibilityRole="header" allowFontScaling style={styles.heroTitle}>{copy("home")}</Text>
       <Text allowFontScaling style={styles.intro}>{copy("homeIntro")}</Text>
+      <View accessibilityRole="alert" style={styles.safetyNotice}>
+        <Text allowFontScaling style={styles.safetyNoticeText}>{copy("safetyNotice")}</Text>
+      </View>
       <View style={styles.reportAction}>
         <PrimaryButton
           large
@@ -500,7 +507,7 @@ export function App() {
         keyboardType="numbers-and-punctuation"
         onChangeText={setPinInput}
         placeholder={copy("pinPlaceholder")}
-        placeholderTextColor="#667085"
+        placeholderTextColor="#71869f"
         style={[styles.input, { fontSize: 17 * fontScale }]}
         value={pinInput}
       />
@@ -531,7 +538,7 @@ export function App() {
         multiline
         onChangeText={setDescription}
         placeholder={copy("description")}
-        placeholderTextColor="#667085"
+        placeholderTextColor="#71869f"
         style={[styles.input, styles.multiline, { fontSize: 17 * fontScale }]}
         textAlignVertical="top"
         value={description}
@@ -573,7 +580,7 @@ export function App() {
         disabled={isSending}
         onPress={() => void sendReport()}
       />
-      {isSending ? <ActivityIndicator accessibilityLabel={copy("sending")} color="#075b50" /> : null}
+      {isSending ? <ActivityIndicator accessibilityLabel={copy("sending")} color="#57c69d" /> : null}
       <PrimaryButton label={copy("back")} onPress={() => setScreen("location")} secondary />
     </View>
   );
@@ -651,7 +658,7 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     minHeight: "100%",
-    backgroundColor: "#f4f7f6",
+    backgroundColor: "#0a1220",
   },
   topBar: {
     width: "100%",
@@ -663,10 +670,28 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     borderBottomWidth: 1,
-    borderBottomColor: "#d7e1df",
+    borderBottomColor: "#293b52",
+    backgroundColor: "#0c1929",
+  },
+  brandWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  brandMark: {
+    width: 34,
+    height: 34,
+    overflow: "hidden",
+    borderRadius: 10,
+    backgroundColor: "#52252e",
+    color: "#ff8c91",
+    textAlign: "center",
+    textAlignVertical: "center",
+    fontSize: 18,
+    fontWeight: "900",
   },
   brand: {
-    color: "#123b36",
+    color: "#eaf1f8",
     fontSize: 21,
     fontWeight: "800",
   },
@@ -681,20 +706,20 @@ const styles = StyleSheet.create({
     minHeight: 44,
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "#e5efed",
+    backgroundColor: "#203b56",
   },
-  languageText: { color: "#123b36", fontSize: 16, fontWeight: "700" },
+  languageText: { color: "#eaf1f8", fontSize: 16, fontWeight: "700" },
   fontButton: {
     borderWidth: 1,
-    borderColor: "#607d78",
+    borderColor: "#42546c",
     borderRadius: 10,
     minWidth: 44,
     minHeight: 44,
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "#ffffff",
+    backgroundColor: "#142338",
   },
-  fontButtonText: { color: "#123b36", fontSize: 16, fontWeight: "700" },
+  fontButtonText: { color: "#eaf1f8", fontSize: 16, fontWeight: "700" },
   scrollContent: { flexGrow: 1, paddingBottom: 32 },
   content: {
     width: "100%",
@@ -705,24 +730,24 @@ const styles = StyleSheet.create({
   panel: {
     width: "100%",
     gap: 14,
-    backgroundColor: "#ffffff",
-    borderColor: "#d7e1df",
+    backgroundColor: "#111e30",
+    borderColor: "#293b52",
     borderWidth: 1,
-    borderRadius: 22,
+    borderRadius: 14,
     padding: 22,
-    shadowColor: "#193c36",
-    shadowOpacity: 0.06,
-    shadowRadius: 18,
-    shadowOffset: { width: 0, height: 6 },
+    shadowColor: "#000000",
+    shadowOpacity: 0.18,
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: 8 },
   },
   heroTitle: {
-    color: "#123b36",
+    color: "#eaf1f8",
     fontSize: 28,
     lineHeight: 36,
     fontWeight: "800",
     marginBottom: 4,
   },
-  intro: { color: "#344c48", fontSize: 17, lineHeight: 25 },
+  intro: { color: "#b6c8dc", fontSize: 17, lineHeight: 25 },
   button: {
     minHeight: 54,
     paddingVertical: 13,
@@ -730,34 +755,40 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#075b50",
+    backgroundColor: "#2767a8",
     borderWidth: 2,
-    borderColor: "#075b50",
+    borderColor: "#397fbe",
   },
-  largeButton: { minHeight: 88, borderRadius: 18, paddingHorizontal: 20 },
+  largeButton: {
+    minHeight: 88,
+    borderRadius: 18,
+    paddingHorizontal: 20,
+    backgroundColor: "#a92f3e",
+    borderColor: "#ed6268",
+  },
   buttonText: { color: "#ffffff", fontWeight: "700", fontSize: 17, textAlign: "center" },
   largeButtonText: { fontSize: 22, lineHeight: 29 },
-  secondaryButton: { backgroundColor: "#ffffff", borderColor: "#59716c" },
-  secondaryButtonText: { color: "#173d37" },
+  secondaryButton: { backgroundColor: "#142338", borderColor: "#42546c" },
+  secondaryButtonText: { color: "#eaf1f8" },
   disabledButton: { opacity: 0.5 },
   pressedButton: { opacity: 0.82 },
   reportAction: { marginVertical: 10 },
   identityTag: {
     padding: 12,
     borderRadius: 12,
-    backgroundColor: "#eff5f3",
+    backgroundColor: "#203b56",
     alignSelf: "flex-start",
   },
-  identityText: { color: "#2b4742", fontSize: 14, fontWeight: "600" },
-  fieldLabel: { color: "#213c37", fontSize: 16, lineHeight: 23, fontWeight: "700" },
+  identityText: { color: "#b6c8dc", fontSize: 14, fontWeight: "600" },
+  fieldLabel: { color: "#d4dfeb", fontSize: 16, lineHeight: 23, fontWeight: "700" },
   input: {
     width: "100%",
     minHeight: 52,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    color: "#142f2b",
-    backgroundColor: "#ffffff",
-    borderColor: "#59716c",
+    color: "#eaf1f8",
+    backgroundColor: "#0c1929",
+    borderColor: "#42546c",
     borderWidth: 1.5,
     borderRadius: 12,
     fontSize: 17,
@@ -765,15 +796,28 @@ const styles = StyleSheet.create({
   multiline: { minHeight: 116 },
   demoNote: {
     padding: 12,
-    color: "#493812",
-    backgroundColor: "#fff6dc",
+    color: "#f1c36d",
+    backgroundColor: "#4b3822",
     borderRadius: 10,
     fontSize: 14,
     lineHeight: 21,
   },
+  safetyNotice: {
+    padding: 13,
+    borderWidth: 1,
+    borderColor: "#8a3d48",
+    borderRadius: 10,
+    backgroundColor: "#52252e",
+  },
+  safetyNoticeText: {
+    color: "#ffb0b4",
+    fontSize: 14,
+    fontWeight: "600",
+    lineHeight: 21,
+  },
   errorText: {
-    color: "#8e1e1e",
-    backgroundColor: "#fff0ef",
+    color: "#ff9ca2",
+    backgroundColor: "#52252e",
     padding: 12,
     borderRadius: 10,
     fontSize: 15,
@@ -785,27 +829,27 @@ const styles = StyleSheet.create({
     minHeight: 84,
     padding: 16,
     borderWidth: 1.5,
-    borderColor: "#728782",
+    borderColor: "#42546c",
     borderRadius: 16,
-    backgroundColor: "#ffffff",
+    backgroundColor: "#142338",
     flexDirection: "row",
     alignItems: "center",
     gap: 16,
   },
-  selectedTypeCard: { borderWidth: 3, borderColor: "#075b50", backgroundColor: "#eef8f5" },
-  typeIcon: { fontSize: 34, color: "#123b36", width: 44, textAlign: "center" },
-  typeLabel: { color: "#1d3833", flex: 1, fontSize: 18, fontWeight: "700" },
+  selectedTypeCard: { borderWidth: 3, borderColor: "#72a9e8", backgroundColor: "#203b56" },
+  typeIcon: { fontSize: 34, color: "#9ac8f5", width: 44, textAlign: "center" },
+  typeLabel: { color: "#eaf1f8", flex: 1, fontSize: 18, fontWeight: "700" },
   positionCard: {
     padding: 15,
-    borderColor: "#cbd8d5",
+    borderColor: "#293b52",
     borderWidth: 1,
     borderRadius: 14,
-    backgroundColor: "#f6f9f8",
+    backgroundColor: "#142338",
     gap: 5,
   },
-  cardLabel: { color: "#344e49", fontSize: 14, fontWeight: "700" },
-  positionValue: { color: "#132e29", fontSize: 20, fontWeight: "700" },
-  helperText: { color: "#425b56", fontSize: 14, lineHeight: 21 },
+  cardLabel: { color: "#a9bad0", fontSize: 14, fontWeight: "700" },
+  positionValue: { color: "#eaf1f8", fontSize: 20, fontWeight: "700" },
+  helperText: { color: "#9db0c7", fontSize: 14, lineHeight: 21 },
   switchRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -813,30 +857,30 @@ const styles = StyleSheet.create({
     gap: 12,
     padding: 13,
     borderWidth: 1,
-    borderColor: "#cbd8d5",
+    borderColor: "#293b52",
     borderRadius: 14,
-    backgroundColor: "#f6f9f8",
+    backgroundColor: "#142338",
   },
   switchText: { flex: 1, gap: 4 },
   devicePanel: {
     padding: 14,
     gap: 10,
-    backgroundColor: "#f6f9f8",
+    backgroundColor: "#142338",
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: "#d7e1df",
+    borderColor: "#293b52",
   },
   signalRow: {
     flexDirection: "row",
     alignItems: "flex-start",
     justifyContent: "space-between",
     gap: 12,
-    borderTopColor: "#d7e1df",
+    borderTopColor: "#293b52",
     borderTopWidth: 1,
     paddingTop: 8,
   },
-  signalLabel: { color: "#344e49", flex: 1, fontSize: 14 },
-  signalValue: { color: "#173d37", maxWidth: "45%", textAlign: "right", fontSize: 14, fontWeight: "700" },
+  signalLabel: { color: "#a9bad0", flex: 1, fontSize: 14 },
+  signalValue: { color: "#eaf1f8", maxWidth: "45%", textAlign: "right", fontSize: 14, fontWeight: "700" },
   statusCard: {
     minHeight: 160,
     alignItems: "center",
@@ -845,8 +889,8 @@ const styles = StyleSheet.create({
     padding: 20,
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: "#b8d5ce",
-    backgroundColor: "#eef8f5",
+    borderColor: "#376f5e",
+    backgroundColor: "#1d443b",
   },
   statusIcon: {
     width: 52,
@@ -855,11 +899,11 @@ const styles = StyleSheet.create({
     overflow: "hidden",
     textAlign: "center",
     textAlignVertical: "center",
-    backgroundColor: "#075b50",
+    backgroundColor: "#57c69d",
     color: "#ffffff",
     fontSize: 32,
     fontWeight: "800",
   },
-  statusText: { color: "#123b36", fontSize: 20, fontWeight: "800", textAlign: "center" },
-  footer: { color: "#58706c", fontSize: 13, textAlign: "center", marginTop: 18 },
+  statusText: { color: "#eaf1f8", fontSize: 20, fontWeight: "800", textAlign: "center" },
+  footer: { color: "#71869f", fontSize: 13, textAlign: "center", marginTop: 18 },
 });
