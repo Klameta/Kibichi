@@ -8,6 +8,7 @@
     "web": "npm run build --workspace @kibichi/crypto-ts && expo export --platform web --output-dir dist-web",
     "test": "npm run build && jest --runInBand && node --test tests/smoke.test.mjs",
     "test:e2e": "npm run web && playwright test --config playwright.config.ts",
+    "prelint": "npm run build --workspace @kibichi/crypto-ts",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

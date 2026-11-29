@@ -140,7 +140,7 @@ describe("Live Queue", () => {
 
   it("signs in with a local demo account and stores the short-lived token in the tab session", async () => {
     vi.stubEnv("VITE_DEMO_AUTH_ENABLED", "true");
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+    const fetchMock = vi.fn<typeof fetch>(async () =>
       new Response(JSON.stringify({ access_token: "demo-token" }), {
         status: 200,
         headers: { "Content-Type": "application/json" },

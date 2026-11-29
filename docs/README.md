@@ -3,7 +3,8 @@
 - `apps/console` — React, TypeScript, and Vite web application.
 - `apps/mobile` — Expo React Native application.
 - `services/api` — FastAPI service.
-- `services/voice_worker` and `services/geo_worker` — Python worker package scaffolds.
+- `services/voice_worker` — Redis-stream audio worker for VAD, ASR transcription, and anti-spoof processing; see [voice-worker.md](voice-worker.md).
+- `services/geo_worker` — Python health/metrics worker scaffold; geospatial plausibility scoring currently runs in the API.
 - `services/postgres` — PostgreSQL 16 image with PostGIS and pgvector extensions.
 - `packages/ui`, `packages/api-client`, and `packages/i18n` — shared TypeScript workspaces.
 - `openapi/openapi.yaml` — API contract.

@@ -4,7 +4,7 @@ Kibichi is an emergency-reporting prototype with a React console, an Expo mobile
 
 ## Architecture
 
-The requested architecture plan is [docs/plan.md](docs/plan.md). **TODO(confirm):** that file is not present in this checkout; [docs/README.md](docs/README.md) and the service documentation describe the current repository instead.
+This checkout documents the implemented architecture and local stack in this README and [docs/README.md](docs/README.md); service-specific behavior is covered in the linked documentation below.
 
 The main components are `apps/console`, `apps/mobile`, `services/api`, `services/voice_worker`, `services/geo_worker`, shared packages under `packages/`, and synthetic-data tooling under `tools/synth`. The API persists data in PostgreSQL/PostGIS; Redis and MinIO support the local Compose stack. **Caddy is the only service that publishes a host port** and serves console, mobile, API, WebSocket, tiles, and optional Grafana traffic on that same origin.
 
