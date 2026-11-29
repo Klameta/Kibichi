@@ -110,7 +110,7 @@ variable "app_repo_url" {
 variable "app_repo_branch" {
   description = "Git branch to deploy from the application repository."
   type        = string
-  default     = "main"
+  default     = "github-from-claude"
 
   validation {
     condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9._/-]*$", var.app_repo_branch))

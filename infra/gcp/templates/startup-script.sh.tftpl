@@ -157,6 +157,9 @@ systemctl enable --now fail2ban
 systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
 
 echo "Checking out the configured application branch."
+if ! git config --system --get-all safe.directory | grep -Fxq /opt/app; then
+  git config --system --add safe.directory /opt/app
+fi
 if [[ -d /opt/app/.git ]]; then
   git -C /opt/app remote set-url origin "$REPO_URL"
   git -C /opt/app fetch --depth 1 origin "$REPO_BRANCH"
@@ -168,6 +171,10 @@ else
   fi
   git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" /opt/app
 fi
+
+echo "Making application files readable by non-root containers."
+find /opt/app -path /opt/app/.env -prune -o -type d -exec chmod go+rx {} +
+find /opt/app -path /opt/app/.env -prune -o -type f -exec chmod go+r {} +
 
 if [[ ! -f /opt/app/.env.example ]]; then
   echo "Repository does not contain .env.example." >&2
@@ -281,7 +288,7 @@ chown -R ubuntu:ubuntu /opt/app
 chmod 0600 /opt/app/.env
 chmod 0755 /opt/app/start.bash
 echo "Starting and checking the Compose stack."
-/opt/app/start.bash --on-vm
+HOME=/root /opt/app/start.bash --on-vm
 
 cat > /etc/systemd/system/app.service <<'APP_UNIT'
 [Unit]

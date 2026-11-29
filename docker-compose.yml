@@ -14,6 +14,8 @@ services:
       PUBLIC_BIND_ADDRESS: ${PUBLIC_BIND_ADDRESS:-127.0.0.1}
     ports:
       - "${PUBLIC_BIND_ADDRESS:-127.0.0.1}:${PUBLIC_PORT:-8080}:${PUBLIC_PORT:-8080}"
+    extra_hosts:
+      - "${DOMAIN:-localhost}:127.0.0.1"
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile.template:ro
       - ./deploy/caddy-entrypoint.sh:/usr/local/bin/caddy-entrypoint.sh:ro
@@ -29,7 +31,7 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - "if [ \"$${CADDY_TLS_MODE}\" = off ]; then wget -q -O /dev/null \"http://127.0.0.1:$${PUBLIC_PORT}/healthz\"; else wget --no-check-certificate -q -O /dev/null \"https://127.0.0.1:$${PUBLIC_PORT}/healthz\"; fi"
+        - "if [ \"$${CADDY_TLS_MODE}\" = off ]; then wget -q -O /dev/null \"http://$${DOMAIN}:$${PUBLIC_PORT}/healthz\"; else wget --no-check-certificate -q -O /dev/null \"https://$${DOMAIN}:$${PUBLIC_PORT}/healthz\"; fi"
       interval: 15s
       timeout: 5s
       retries: 5

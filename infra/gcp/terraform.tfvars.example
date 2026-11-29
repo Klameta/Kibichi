@@ -10,6 +10,6 @@ public_port        = 443
 ssh_via_tunnel_only = false
 app_via_tunnel_only = false
 app_repo_url       = "https://github.com/Klameta/Kibichi.git"
-app_repo_branch    = "main"
+app_repo_branch    = "github-from-claude"
 name_prefix        = "kibichi"
 domain             = "" # Optional: set a public DNS name; empty uses <public-ip-with-dashes>.sslip.io.

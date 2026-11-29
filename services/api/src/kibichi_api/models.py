@@ -1,10 +1,26 @@
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.ext.compiler import compiles
 from pgvector.sqlalchemy import Vector
 
 metadata = sa.MetaData()
 json_type = sa.JSON().with_variant(postgresql.JSONB(), "postgresql")
 embedding_type = sa.JSON().with_variant(Vector(384), "postgresql")
+
+
+class GeographyPoint(sa.types.UserDefinedType):
+    cache_ok = True
+
+
+@compiles(GeographyPoint)
+def compile_geography_point(element, compiler, **kw):
+    return "geography(Point,4326)"
+
+
+@compiles(GeographyPoint, "sqlite")
+def compile_sqlite_geography_point(element, compiler, **kw):
+    return "TEXT"
+
 
 accounts = sa.Table(
     "accounts",
@@ -163,6 +179,26 @@ place_profiles = sa.Table(
     ),
 )
 
+operators = sa.Table(
+    "operators",
+    metadata,
+    sa.Column("id", sa.String(36), primary_key=True),
+    sa.Column("username", sa.String(100), nullable=False, unique=True),
+    sa.Column("display_name", sa.String(160), nullable=False),
+    sa.Column("role", sa.String(40), nullable=False),
+    sa.Column("is_active", sa.Boolean, nullable=False, server_default=sa.true()),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
+    sa.Column("password_hash", sa.String(255)),
+    sa.Column("password_changed_at", sa.DateTime(timezone=True)),
+    sa.Column("last_login_at", sa.DateTime(timezone=True)),
+    sa.CheckConstraint("role IN ('dispatcher', 'admin')", name="ck_operators_role"),
+)
+
 calls = sa.Table(
     "calls",
     metadata,
@@ -189,8 +225,128 @@ calls = sa.Table(
         nullable=False,
         server_default=sa.func.now(),
     ),
+    sa.Column(
+        "received_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
+    sa.Column("incident_category", sa.String(80)),
+    sa.Column(
+        "dispatch_status", sa.String(50), nullable=False, server_default="open"
+    ),
+    sa.Column("priority", sa.String(50)),
+    sa.Column("assigned_operator_id", sa.String(36), sa.ForeignKey("operators.id")),
+    sa.Column("closed_at", sa.DateTime(timezone=True)),
+    sa.Column("caller_name", sa.String(255)),
+    sa.Column("caller_phone", sa.String(30)),
 )
 sa.Index("ix_calls_device_created", calls.c.device_id, calls.c.created_at)
+sa.Index("ix_calls_assigned_operator", calls.c.assigned_operator_id)
+sa.Index("ix_calls_dispatch_status", calls.c.dispatch_status)
+sa.Index("ix_calls_priority", calls.c.priority)
+sa.Index("ix_calls_received_at", calls.c.received_at)
+
+evidence = sa.Table(
+    "evidence",
+    metadata,
+    sa.Column("id", sa.String(36), primary_key=True),
+    sa.Column(
+        "call_id",
+        sa.String(36),
+        sa.ForeignKey("calls.call_id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    sa.Column("evidence_type", sa.String(30), nullable=False),
+    sa.Column("storage_reference", sa.Text, nullable=False),
+    sa.Column("content_sha256", sa.String(64)),
+    sa.Column("content_type", sa.String(120)),
+    sa.Column("file_size_bytes", sa.BigInteger),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
+    sa.CheckConstraint(
+        "evidence_type IN ('photo', 'audio', 'video', 'document', 'transcript', 'other')",
+        name="ck_evidence_type",
+    ),
+    sa.CheckConstraint(
+        "file_size_bytes IS NULL OR file_size_bytes >= 0",
+        name="ck_evidence_file_size",
+    ),
+)
+sa.Index("ix_evidence_call_id", evidence.c.call_id)
+
+locations = sa.Table(
+    "locations",
+    metadata,
+    sa.Column("id", sa.String(36), primary_key=True),
+    sa.Column(
+        "call_id",
+        sa.String(36),
+        sa.ForeignKey("calls.call_id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    sa.Column("location_source", sa.String(30), nullable=False),
+    sa.Column("point", GeographyPoint()),
+    sa.Column("accuracy_meters", sa.Float),
+    sa.Column(
+        "observed_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
+    sa.CheckConstraint(
+        "location_source IN ('gps', 'cell_sector', 'operator_entered', 'derived')",
+        name="ck_locations_source",
+    ),
+    sa.CheckConstraint(
+        "accuracy_meters IS NULL OR accuracy_meters >= 0",
+        name="ck_locations_accuracy",
+    ),
+)
+sa.Index("ix_locations_call_id", locations.c.call_id)
+sa.Index(
+    "ix_locations_point",
+    locations.c.point,
+    postgresql_using="gist",
+)
+
+call_transcripts = sa.Table(
+    "call_transcripts",
+    metadata,
+    sa.Column("id", sa.String(36), primary_key=True),
+    sa.Column(
+        "call_id",
+        sa.String(36),
+        sa.ForeignKey("calls.call_id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    sa.Column(
+        "evidence_id",
+        sa.String(36),
+        sa.ForeignKey("evidence.id", ondelete="RESTRICT"),
+    ),
+    sa.Column("transcript_text", sa.Text, nullable=False),
+    sa.Column("language_code", sa.String(20)),
+    sa.Column("provider", sa.String(100)),
+    sa.Column("model_version", sa.String(100)),
+    sa.Column("confidence", sa.Float),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
+    sa.CheckConstraint(
+        "confidence IS NULL OR confidence BETWEEN 0 AND 1",
+        name="ck_call_transcripts_confidence",
+    ),
+)
+sa.Index("ix_call_transcripts_call_id", call_transcripts.c.call_id)
+sa.Index("ix_call_transcripts_evidence_id", call_transcripts.c.evidence_id)
 
 score_events = sa.Table(
     "score_events",
@@ -199,6 +355,7 @@ score_events = sa.Table(
     sa.Column("call_id", sa.String(36), sa.ForeignKey("calls.call_id"), nullable=False),
     sa.Column("score", sa.Float, nullable=False),
     sa.Column("label", sa.String(32), nullable=False),
+    sa.Column("scorer_type", sa.String(30), nullable=False, server_default="rules"),
     sa.Column("trigger", sa.String(32), nullable=False),
     sa.Column("reasons", json_type, nullable=False),
     sa.Column("missing_groups", json_type, nullable=False),

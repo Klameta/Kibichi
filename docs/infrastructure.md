@@ -209,6 +209,8 @@ git -C /opt/app checkout -B main FETCH_HEAD
 
 The on-VM script waits for running Compose healthchecks and probes `/healthz` through the configured Caddy listener. The API and documentation are also available below `/api/`.
 
+The Compose `init` service applies the PostgreSQL schema with Alembic before the API starts. The `Database` branch contains a SQL dump, not an application migration, so it is adapted rather than imported verbatim: dispatch fields extend the existing `calls` table, `score_events` and `audit_log` remain the app's score and audit stores, and per-call transcripts use `call_transcripts` to avoid colliding with signal transcripts. Operators, evidence, and locations are added as related tables; PostGIS is enabled by the PostgreSQL image initialization.
+
 ## 7. Database and object-storage backups
 
 1. PostgreSQL data persists in the Compose named volume `postgres_data`. From `/opt/app` on the VM, create a plain SQL dump on the VM:

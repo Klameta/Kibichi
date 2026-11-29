@@ -101,10 +101,10 @@ printf '127.0.0.1 %s\n' "$APP_HOST" | sudo tee -a /etc/hosts
 Update the configured branch and rebuild the Compose stack over SSH:
 
 ```sh
-ssh -i ~/.ssh/id_ed25519 ubuntu@PUBLIC_IP 'git -C /opt/app fetch --depth 1 origin main && git -C /opt/app checkout -B main FETCH_HEAD && sudo /opt/app/start.bash --on-vm'
+ssh -i ~/.ssh/id_ed25519 ubuntu@PUBLIC_IP 'git -C /opt/app fetch --depth 1 origin github-from-claude && git -C /opt/app checkout -B github-from-claude FETCH_HEAD && sudo /opt/app/start.bash --on-vm'
 ```
 
-Replace `main` with `app_repo_branch` if it differs. The update command rebuilds/restarts the Compose services while preserving named volumes.
+Replace `github-from-claude` with `app_repo_branch` if it differs. The update command rebuilds/restarts the Compose services while preserving named volumes.
 
 ## 6. Data, state, and destroy
 
